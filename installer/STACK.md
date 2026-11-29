@@ -26,7 +26,7 @@ Stack version: **2026.11.29**
 
 | Pack | Version | Commit |
 |------|---------|--------|
-| ComfyUI-ALLinONE-MinimaxH3 | 0.22.2 | `a285c45` |
+| ComfyUI-ALLinONE-MinimaxH3 | 0.23.0 | `7b11a59` |
 | ComfyUI-H3-Motion-Context-MultiRef | n/a | `361624f` |
 | ComfyUI-VideoHelperSuite | 1.7.10 | `775ae69` |
 | ComfyUI-SeedVR2_VideoUpscaler | 2.5.24 | `4490bd1` |

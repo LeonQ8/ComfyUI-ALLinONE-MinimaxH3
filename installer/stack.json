@@ -18,7 +18,7 @@
   },
   "comfyui": {"repo": "comfyanonymous/ComfyUI", "commit": "a277b5bf213e8a44fa34817b7770b54f86ef4cea"},
   "nodes": [
-    {"folder": "ComfyUI-ALLinONE-MinimaxH3", "repo": "LeonQ8/ComfyUI-ALLinONE-MinimaxH3", "commit": "a285c458b540757cb001426cccb1b86dd3f64d66"},
+    {"folder": "ComfyUI-ALLinONE-MinimaxH3", "repo": "LeonQ8/ComfyUI-ALLinONE-MinimaxH3", "commit": "7b11a594bfc64db7dddbcf7f3c28ce9e0a88bc2a"},
     {"folder": "ComfyUI-H3-Motion-Context-MultiRef", "repo": "seitanism/ComfyUI-H3-Motion-Context-MultiRef", "commit": "361624fb406b63eb6694442eac6c895fc1533a70"},
     {"folder": "ComfyUI-VideoHelperSuite", "repo": "Kosinkadink/ComfyUI-VideoHelperSuite", "commit": "775ae691ecbab6a6d09a2c186f95d130cf8a10d3"},
     {"folder": "ComfyUI-SeedVR2_VideoUpscaler", "repo": "numz/ComfyUI-SeedVR2_VideoUpscaler", "commit": "4490bd1f482e026674543386bb2a4d176da245b9"},
