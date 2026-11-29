@@ -44,15 +44,15 @@ Pick 2-4 outputs from the Library or the outputs strip and open **Compare & Stit
 
 **History** - searchable, with prompt reuse and per-entry preview.
 
-![History](assets/history.png)
+![History](assets/history-panel.png)
 
 **Library** - every output in one place: inline preview, favorites, open-folder, delete, RTX upscale hook.
 
-![Library](assets/library.png)
+![Library](assets/library-panel.png)
 
 **Settings** - theme accent, sounds, models.
 
-![Settings](assets/settings.png)
+![Settings](assets/settings-panel.png)
 
 ## Requirements
 
