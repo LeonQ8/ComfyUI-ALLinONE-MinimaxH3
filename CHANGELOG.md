@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.23.0 (2026-11-29)
 
  - After Mask and Extend runs the preview stays on your new video, and History no longer gets an extra entry for the source clip.
 
