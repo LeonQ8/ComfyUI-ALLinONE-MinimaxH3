@@ -1,6 +1,6 @@
 # Compatibility & Pinned Versions
 
-This node is developed and tested against a specific stack. When something breaks after an update, it's almost always because ComfyUI or one of the node packs moved — not because of this node. This file exists so you can match the tested stack exactly.
+This node is developed and tested against a specific stack. When something breaks after an update, it's almost always because ComfyUI or one of the node packs moved, not because of this node. This file exists so you can match the tested stack exactly.
 
 The optional Windows installer pins its own stack, listed in [installer/STACK.md](installer/STACK.md).
 
@@ -15,7 +15,7 @@ The optional Windows installer pins its own stack, listed in [installer/STACK.md
 
 ## Custom node packs
 
-These are the pack versions the node was tested against. You don't need to pin them unless something breaks — this table is your fallback.
+These are the pack versions the node was tested against. You don't need to pin them unless something breaks. This table is your fallback.
 
 | Pack | Link | Tested version | Used by |
 |------|------|----------------|---------|
@@ -32,15 +32,21 @@ These are the pack versions the node was tested against. You don't need to pin t
 | ComfyUI-PlagueKind-Nodes | [GitHub](https://github.com/PlagueKind/ComfyUI-PlagueKind-Nodes) | 1.5.6 | SLA Draft preset (SLA chip) |
 | H3-Optimizations | [GitHub](https://github.com/Zironic/H3-Optimizations) | 0.2.45 | H3 Memory Opt chip |
 
+H3-Optimizations 0.3 and newer needs ComfyUI 0.40 or newer and loads no nodes on older versions, so the H3 Memory Opt chip disappears. On ComfyUI 0.39.2 stay on H3-Optimizations 0.2.47.
+
 ## SLA Draft preset
 
 The SLA Draft quality preset pairs H3 SLA Attention from ComfyUI-PlagueKind-Nodes with Comfy Kitchen and a turbo LoRA. It defaults to the reference recipe (er_sde sampler, beta scheduler, 6 steps, 8-step turbo LoRA at full strength) but only as defaults: sampler, scheduler and steps are never forced at build time, so the user's own choice always wins. SLA must be the last model patch, wired directly into the guider and scheduler, so the preset never combines SLA with Block Sparse or SageAttention. The pack needs a recent ComfyUI core (comfy_api), and the SLA kernel falls back to dense attention on any failure. Tested on version 1.5.6 of the pack.
 
 ## Known issues on newer ComfyUI cores
 
-If your ComfyUI is newer than the tested version and H3 breaks, update ComfyUI to the latest first — most of these are already fixed upstream.
+If your ComfyUI is newer than the tested version and H3 breaks, update ComfyUI to the latest first. Most of these are already fixed upstream.
 
 One exception: Image mode fails on ComfyUI 0.40 and newer until the H3 Studio decode fix ([PR #73](https://github.com/thaakeno/ComfyUI-MiniMax-H3-Studio/pull/73)) is released. For Image mode, stay on ComfyUI 0.39.2 or use the optional installer, which includes the fix.
+
+### Spectrum and H3 Memory Opt on ComfyUI 0.45 and newer
+
+ComfyUI 0.45 changed how H3's final layer is called. Spectrum 0.2.30 calls it in the new way, but the final layer that H3-Optimizations installs does not accept that call yet, so a run with both fails. On these versions the node lets only one of the two chips be on at a time. Each works fine alone.
 
 ### `ComfyUI-MiniMaxH3-Cache` only conflicts with Chain and Extend
 

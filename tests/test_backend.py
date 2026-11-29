@@ -713,6 +713,78 @@ class TestSpectrumStatus(_NodesTestBase):
         resp = _run(self.nodes.get_spectrum_status(_FakeRequest({})))
         self.assertTrue(resp.kwargs["data"]["found"])
 
+    def test_memory_opt_conflict_follows_final_layer_signature(self):
+        class GridsLayer:
+            def forward(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, grids):
+                return x
+
+        class ShiftsLayer:
+            def forward(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, shifts):
+                return x
+
+        self.assertTrue(self.nodes._final_layer_takes_grids(GridsLayer))
+        self.assertFalse(self.nodes._final_layer_takes_grids(ShiftsLayer))
+        self.assertFalse(self.nodes._final_layer_takes_grids(object()))
+
+    def test_route_reports_memory_opt_conflict(self):
+        resp = _run(self.nodes.get_spectrum_status(_FakeRequest({})))
+        self.assertIn("memory_opt_conflict", resp.kwargs["data"])
+        self.assertFalse(resp.kwargs["data"]["memory_opt_conflict"])
+
+
+class TestSageStatus(_NodesTestBase):
+    PACK_MODULE = "h3one_test_fake_kjnodes.nodes.ltxv_nodes"
+
+    def _register(self, **flags):
+        pack = types.ModuleType(self.PACK_MODULE)
+        for key, value in flags.items():
+            setattr(pack, key, value)
+        sys.modules[self.PACK_MODULE] = pack
+        cls = type("MiniMaxH3MemoryEfficientSageAttentionPatch", (), {"__module__": self.PACK_MODULE})
+        nodes = types.ModuleType("nodes")
+        nodes.NODE_CLASS_MAPPINGS = {"MiniMaxH3MemoryEfficientSageAttentionPatch": cls}
+        sys.modules["nodes"] = nodes
+        self._added_nodes_module = True
+
+    def tearDown(self):
+        super().tearDown()
+        if getattr(self, "_added_nodes_module", False):
+            sys.modules.pop("nodes", None)
+        sys.modules.pop(self.PACK_MODULE, None)
+
+    def test_node_absent(self):
+        nodes = types.ModuleType("nodes")
+        nodes.NODE_CLASS_MAPPINGS = {"SomeOtherNode": object}
+        sys.modules["nodes"] = nodes
+        self._added_nodes_module = True
+        self.assertEqual(self.nodes._sage_status(), {"found": False, "ready": False, "reason": "node"})
+
+    def test_package_missing_or_too_old(self):
+        self._register(_cuda_archs=None, _ck=object())
+        self.assertEqual(self.nodes._sage_status(), {"found": True, "ready": False, "reason": "package"})
+
+    def test_ready_when_archs_and_core_support_present(self):
+        self._register(_cuda_archs=("sm89",), _ck=object())
+        self.assertEqual(self.nodes._sage_status(), {"found": True, "ready": True, "reason": ""})
+
+    def test_core_without_h3_support(self):
+        self._register(_cuda_archs=("sm89",), _ck=None)
+        self.assertEqual(self.nodes._sage_status(), {"found": True, "ready": False, "reason": "core"})
+
+    def test_falls_back_to_find_spec_when_flags_renamed(self):
+        from unittest import mock
+
+        self._register()
+        with mock.patch.object(self.nodes.importlib.util, "find_spec", return_value=object()):
+            self.assertEqual(self.nodes._sage_status(), {"found": True, "ready": True, "reason": ""})
+        with mock.patch.object(self.nodes.importlib.util, "find_spec", return_value=None):
+            self.assertEqual(self.nodes._sage_status(), {"found": True, "ready": False, "reason": "package"})
+
+    def test_route_shape(self):
+        self._register(_cuda_archs=None, _ck=object())
+        resp = _run(self.nodes.get_sage_status(_FakeRequest({})))
+        self.assertEqual(resp.kwargs["data"], {"ok": True, "found": True, "ready": False, "reason": "package"})
+
 
 class TestGalleryMigration(_NodesTestBase):
     def _make_output(self, *files):

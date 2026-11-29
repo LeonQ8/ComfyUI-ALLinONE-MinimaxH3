@@ -4,7 +4,17 @@ Newest first.
 
 ## Unreleased
 
- - New optional Windows installer (beta) that sets up a separate ComfyUI with this node and every pack it needs at the versions we tested. It supports NVIDIA RTX 40 cards for now. Please report any problems, and we may support more cards based on your reports.
+ - After Mask and Extend runs the preview stays on your new video, and History no longer gets an extra entry for the source clip.
+
+ - The output buttons are greyed out until there is an output to act on.
+
+ - The accelerator chips are grouped, and the SageAttn chip is greyed out with a reason when SageAttention can't run on your install.
+
+ - The empty Prompt box shows a hint for the current mode.
+
+ - On ComfyUI 0.45 and newer the Spectrum and H3 Memory Opt chips can't run together, so turning one on turns the other off instead of failing mid run.
+
+ - The installer now uses ComfyUI 0.46 with updated packs, and a fresh install no longer stops at the Nvidia RTX nodes. If you already have it, run update.bat.
 
 ## 0.22.2 (2026-10-13)
 

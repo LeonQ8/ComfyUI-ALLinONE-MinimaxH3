@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { aspect, sizeOf, sameSize, mapMaskPoint, orientRes, fitResolutionToAspect, planMaskCrop, maskTrackingPlan, resolveFitPrimary, imgProfileShort, imgAspectName, viewQuery, thumbQuery, isImageItem, inputFileExists, h3SamCheckpoints, clampImageMP, planImageCanvas, planImageCanvasForRatio, planUpscaleTarget, IMG_MAX_MP, IMG_MIN_MP, IMG_ASPECT_RATIOS, resolveQualityFlags, matchQualityPreset, QUALITY_PRESET_FLAGS, planExtend, queuePromptPayload, settleQueuedOutput, maskSpeechSyncPrompt, cropFrameIndex, cropBoxAt, cropReportText, lumaToAlpha, maskDetectionHint, maskRunErrorHint, clampTimecode, compareGridColumns, compareGridRows, compareWindow, syncTargets, formatTimecode, makeCompareSlots, charsheetPanelIndices, CHARSHEET_LENGTH, promptTextFromOutput, promptLinkAncestors, modeSamplerScheduler, h3MemoryOptimizationNodeInputs, spectrumNodeInputs, loraNorm, loraLabelParts, loraQueryTokens, loraMatchScore, loraFolders, loraInDir, loraFilterRank, loraLooksH3, loraScopes, loraScopeMatch, loraStackNames, loraStackSafeName, loraStackFindName, loraStackRowsWithMissing, loraStackSame, loraStackSave, loraStackLoad, knownMode } from "../web/h3_helpers.mjs";
+import { aspect, sizeOf, sameSize, mapMaskPoint, orientRes, fitResolutionToAspect, planMaskCrop, maskTrackingPlan, resolveFitPrimary, imgProfileShort, imgAspectName, viewQuery, thumbQuery, isImageItem, inputFileExists, h3SamCheckpoints, clampImageMP, planImageCanvas, planImageCanvasForRatio, planUpscaleTarget, IMG_MAX_MP, IMG_MIN_MP, IMG_ASPECT_RATIOS, resolveQualityFlags, matchQualityPreset, QUALITY_PRESET_FLAGS, planExtend, queuePromptPayload, settleQueuedOutput, maskSpeechSyncPrompt, cropFrameIndex, cropBoxAt, cropReportText, lumaToAlpha, maskDetectionHint, maskRunErrorHint, clampTimecode, compareGridColumns, compareGridRows, compareWindow, syncTargets, formatTimecode, makeCompareSlots, charsheetPanelIndices, CHARSHEET_LENGTH, promptTextFromOutput, promptLinkAncestors, modeSamplerScheduler, h3MemoryOptimizationNodeInputs, spectrumNodeInputs, loraNorm, loraLabelParts, loraQueryTokens, loraMatchScore, loraFolders, loraInDir, loraFilterRank, loraLooksH3, loraScopes, loraScopeMatch, loraStackNames, loraStackSafeName, loraStackFindName, loraStackRowsWithMissing, loraStackSame, loraStackSave, loraStackLoad, knownMode, outputActState, outputGone, optChipState, resultMedia, sageChipTip, sageRunError, specMemClashError, SPEC_MEM_CLASH_TIP, promptPlaceholder, PROMPT_PLACEHOLDERS, PROMPT_DISCOVER_TIP } from "../web/h3_helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
@@ -790,6 +790,117 @@ test("bundle wires the Spectrum chip, availability probe, and node insertion", (
   assert.ok(bundle.includes("optSpectrum:S.optSpectrum"), "the Spectrum toggle must persist with the mode state");
   assert.ok(bundle.includes("saved.optSpectrum===true"), "the Spectrum toggle must load from saved state");
   assert.ok(bundle.includes("spectrumNodeInputs"), "the Spectrum node must be built from the shared input helper");
+  const gated = bundle.match(/if\(S\.optSpectrum&&_spectrumAvail===true/g) || [];
+  assert.equal(gated.length, 2, "plain and chain builders must skip Spectrum when its pack is missing");
+});
+
+test("optChipState covers on, off and both unavailable states", () => {
+  assert.equal(optChipState(true, true), "on");
+  assert.equal(optChipState(false, true), "off");
+  assert.equal(optChipState(true, null), "on");
+  assert.equal(optChipState(false, undefined), "off");
+  assert.equal(optChipState(false, false), "missing");
+  assert.equal(optChipState(true, false), "missing-on");
+});
+
+test("resultMedia drops the source video preview that LoadVideo reports", () => {
+  const src = { filename: "dog_beach.mp4", subfolder: "", type: "input" };
+  const res = { filename: "h3_mask_00001_.mp4", subfolder: "one-node-minimax-h3", type: "output" };
+  const tmp = { filename: "ComfyUI_temp_video_00001_.mp4", subfolder: "", type: "temp" };
+  assert.deepEqual(resultMedia([res, src]), [res]);
+  assert.deepEqual(resultMedia([src]), []);
+  assert.deepEqual(resultMedia([tmp]), [tmp], "temp previews still count");
+  assert.deepEqual(resultMedia(null), []);
+  assert.deepEqual(resultMedia(undefined), []);
+});
+
+test("bundle filters source previews in both output paths", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.match(bundle, /function resultMedia\(list\)\{\s*return Array\.isArray\(list\)\?list\.filter\(it=>it&&it\.type!=="input"\):\[\];/);
+  assert.equal((bundle.match(/resultMedia\(out\.videos\|\|out\.gifs\)/g) || []).length, 2);
+  assert.equal((bundle.match(/resultMedia\(out\.images\)/g) || []).length, 2);
+});
+
+test("specMemClashError blocks only when both chips are on and the core clashes", () => {
+  assert.equal(specMemClashError(true, true, false), "", "older cores run both");
+  assert.equal(specMemClashError(true, false, true), "");
+  assert.equal(specMemClashError(false, true, true), "");
+  assert.match(specMemClashError(true, true, true), /H3 Memory Opt and Spectrum can't run together.*Turn one of them off/);
+  assert.ok(!/[–—]/.test(specMemClashError(true, true, true) + SPEC_MEM_CLASH_TIP), "no long dashes in user text");
+});
+
+test("bundle mirrors the Spectrum and Memory Opt clash text", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes(JSON.stringify(SPEC_MEM_CLASH_TIP)), "chip tooltip text drifted");
+  assert.ok(bundle.includes(JSON.stringify(specMemClashError(true, true, true))), "run error text drifted");
+  assert.match(bundle, /memory_opt_conflict/);
+});
+
+test("sageChipTip names the missing piece", () => {
+  assert.match(sageChipTip("package"), /sageattention 2\.x package is missing or too old/);
+  assert.match(sageChipTip(""), /sageattention 2\.x package/);
+  assert.match(sageChipTip("node"), /ComfyUI-KJNodes is not installed/);
+  assert.match(sageChipTip("core"), /comfy-kitchen/);
+  for (const r of ["node", "core", "package", ""]) assert.ok(!/[\u2013\u2014]/.test(sageChipTip(r) + sageRunError("high", true, false, r)), "no long dashes in user text");
+});
+
+test("sageRunError blocks only when Sage is on and known to be unavailable", () => {
+  assert.equal(sageRunError("high", true, true, ""), "");
+  assert.equal(sageRunError("high", true, null, ""), "", "unknown status (old nodes.py) must not block");
+  assert.equal(sageRunError("high", false, false, "package"), "");
+  assert.equal(sageRunError("balanced", false, false, "package"), "");
+  assert.equal(sageRunError("draft", false, false, "package"), "", "SLA Draft never needs Sage");
+  assert.match(sageRunError("high", true, false, "package"), /^High Quality needs SageAttention.*sageattention 2\.x package/);
+  assert.match(sageRunError("custom", true, false, "package"), /^SageAttn is on.*Turn the SageAttn chip off/);
+  assert.match(sageRunError("high", true, false, "node"), /install ComfyUI-KJNodes/);
+  assert.match(sageRunError("high", true, false, "core"), /comfy-kitchen/);
+});
+
+test("High Quality preset with Sage missing is blocked, Balanced is not", () => {
+  const hq = resolveQualityFlags(QUALITY_PRESET_FLAGS.high.sol, QUALITY_PRESET_FLAGS.high.sage, QUALITY_PRESET_FLAGS.high.kitchen, QUALITY_PRESET_FLAGS.high.sla);
+  const bal = resolveQualityFlags(QUALITY_PRESET_FLAGS.balanced.sol, QUALITY_PRESET_FLAGS.balanced.sage, QUALITY_PRESET_FLAGS.balanced.kitchen, QUALITY_PRESET_FLAGS.balanced.sla);
+  assert.notEqual(sageRunError("high", hq.sage, false, "package"), "");
+  assert.equal(sageRunError("high", hq.sage, true, ""), "");
+  assert.equal(sageRunError("balanced", bal.sage, false, "package"), "");
+  assert.equal(matchQualityPreset(hq), "high", "a missing Sage must not change the preset match");
+});
+
+function fnSource(src, name) {
+  const start = src.search(new RegExp(`(^|\\n)(export )?function ${name}\\(`));
+  assert.ok(start >= 0, `${name} must exist`);
+  const open = src.indexOf("{", start);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    if (src[i] === "}" && --depth === 0) return src.slice(src.indexOf("function", start), i + 1).replace(/\s+/g, "");
+  }
+  throw new Error(`${name} is not closed`);
+}
+
+test("bundle mirrors the chip and Sage helpers exactly", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  const helpers = readFileSync(helpersPath, "utf8");
+  for (const name of ["optChipState", "sageChipTip", "sageRunError"]) {
+    assert.equal(fnSource(bundle, name), fnSource(helpers, name), `${name} drifted from h3_helpers.mjs`);
+  }
+});
+
+test("bundle groups the accelerator chips and wires the Sage check", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes('_optGroup("Attention",['), "attention chips sit in their own group");
+  assert.ok(bundle.includes('_optGroup("Extras",['), "extras sit in their own group");
+  assert.ok(!/tx\(chip,\(on\?"/.test(bundle), "chip text must not change with state");
+  assert.ok(bundle.includes('chip.setAttribute("aria-pressed",String(on))'), "chips expose their state to assistive tech");
+  assert.ok(bundle.includes("if(o.disabled&&o.disabled()&&!S[key]) return;"), "an unavailable chip that is on can still be turned off");
+  assert.ok(bundle.includes('fetch("/h3one/sage_status")'), "the Sage chip must probe the backend route");
+  assert.ok(bundle.includes("_sageAvail=(d&&d.ok)?!!d.ready:null;"), "a missing route must read as unknown, not unavailable");
+  assert.ok(bundle.includes("disabled:()=>_sageAvail===false"), "SageAttn greys out only when known unavailable");
+  const gates = bundle.match(/const sageErr=sageRunError\(S\.quality,useSage,_sageAvail,_sageReason\);\s+if\(sageErr\) throw new Error\(sageErr\);/g) || [];
+  assert.equal(gates.length, 2, "plain and chain builders must stop before submit when Sage is missing");
+  assert.ok(bundle.includes('_mkOptChip("optSol","Block Sparse",{excl:["optSla"]})'), "Block Sparse exclusivity is unchanged");
+  assert.ok(bundle.includes('excl:["optKitchen","optSla"]'), "SageAttn exclusivity is unchanged");
+  assert.ok(bundle.includes('excl:["optSage"]'), "Kitchen exclusivity is unchanged");
+  assert.ok(bundle.includes('excl:["optSol","optSage"]'), "SLA exclusivity is unchanged");
 });
 
 function guardOffenders(bundle) {
@@ -2178,10 +2289,130 @@ test("knownMode falls back to T2V for an unknown mode", () => {
   assert.ok(bundle.includes("mode:            knownMode(saved.mode,MODES.map(m=>m.key)),"), "restored state must drop unknown modes");
 });
 
+const PLACEHOLDER_MODES = ["t2v", "i2v", "r2v", "charsheet", "audio_drive", "keyframes", "extend", "mask"];
+const IMAGE_SUBS = ["t2i", "edit", "refmix"];
+
+test("promptPlaceholder: every mode gets an example plus the Discover tip", () => {
+  for (const mode of PLACEHOLDER_MODES) {
+    const text = promptPlaceholder(mode, "t2i");
+    const lines = text.split("\n");
+    assert.equal(lines.length, 2, `${mode} must be one example line plus the tip`);
+    assert.ok(lines[0].startsWith("Describe") || lines[0].startsWith("Name"), `${mode} keeps the lead-in`);
+    assert.ok(lines[0].includes(", e.g. "), `${mode} carries an example`);
+    assert.equal(lines[1], PROMPT_DISCOVER_TIP, mode);
+  }
+  for (const sub of IMAGE_SUBS) assert.ok(promptPlaceholder("image", sub).endsWith(`\n${PROMPT_DISCOVER_TIP}`), sub);
+});
+
+test("promptPlaceholder: chain has no placeholder", () => {
+  assert.equal(promptPlaceholder("chain", "t2i"), "");
+});
+
+test("promptPlaceholder: image sub-modes differ and fall back to text to image", () => {
+  const texts = IMAGE_SUBS.map((s) => promptPlaceholder("image", s));
+  assert.equal(new Set(texts).size, 3);
+  assert.equal(promptPlaceholder("image", "nope"), texts[0]);
+  assert.equal(promptPlaceholder("image", undefined), texts[0]);
+  assert.equal(promptPlaceholder("image", "constructor"), texts[0]);
+  assert.equal(promptPlaceholder("t2v", "edit"), promptPlaceholder("t2v", "t2i"), "imgSub only matters in image mode");
+});
+
+test("promptPlaceholder: unknown modes fall back to T2V", () => {
+  const t2v = promptPlaceholder("t2v");
+  assert.equal(promptPlaceholder("old_mode"), t2v);
+  assert.equal(promptPlaceholder(undefined), t2v);
+  assert.equal(promptPlaceholder("__proto__"), t2v);
+  assert.equal(promptPlaceholder("toString"), t2v);
+});
+
+test("promptPlaceholder: reference labels match each mode's syntax", () => {
+  assert.ok(promptPlaceholder("r2v").includes("<Picture 1>"));
+  assert.ok(promptPlaceholder("r2v").includes("<Video 1>"));
+  assert.ok(promptPlaceholder("audio_drive").includes("<Audio 1>"));
+  assert.ok(promptPlaceholder("mask").includes("<Picture 1>"));
+  assert.ok(promptPlaceholder("image", "edit").includes("@Image1"));
+  assert.ok(promptPlaceholder("image", "refmix").includes("@Image2"));
+  assert.ok(!promptPlaceholder("image", "refmix").includes("<Picture"), "image mode uses @ImageN labels");
+});
+
+test("promptPlaceholder: examples stay short and plain", () => {
+  const all = [...PLACEHOLDER_MODES.map((m) => PROMPT_PLACEHOLDERS[m]), ...IMAGE_SUBS.map((s) => PROMPT_PLACEHOLDERS.image[s])];
+  for (const ex of all) {
+    assert.ok(ex.length <= 115, `too long for the box (${ex.length}): ${ex}`);
+    assert.ok(!/[\n—–]/.test(ex), `no newline or long dash: ${ex}`);
+  }
+  assert.ok(!/[—–]/.test(PROMPT_DISCOVER_TIP));
+});
+
+test("bundle mirrors promptPlaceholder and covers every mode", () => {
+  const bundle = readFileSync(bundlePath, "utf8").replace(/\r\n/g, "\n");
+  const start = bundle.indexOf("const PROMPT_DISCOVER_TIP=");
+  const fnAt = bundle.indexOf("function promptPlaceholder(", start);
+  const end = bundle.indexOf("\n}\n", fnAt);
+  assert.ok(start >= 0 && fnAt > start && end > fnAt, "the bundle must define the placeholder block at module scope");
+  const bundled = new Function(`${bundle.slice(start, end + 2)}\nreturn promptPlaceholder;`)();
+  const modesBlock = bundle.slice(bundle.indexOf("const MODES"), bundle.indexOf("];", bundle.indexOf("const MODES")));
+  const keys = [...modesBlock.matchAll(/key:"(\w+)"/g)].map((m) => m[1]);
+  assert.ok(keys.length >= 10, "the mode list must be readable from the bundle");
+  for (const key of [...keys, "unknown"]) {
+    for (const sub of [...IMAGE_SUBS, "bad"]) {
+      assert.equal(bundled(key, sub), promptPlaceholder(key, sub), `${key}/${sub} drifted from h3_helpers.mjs`);
+    }
+    if (key !== "unknown") assert.ok(Object.prototype.hasOwnProperty.call(PROMPT_PLACEHOLDERS, key), `${key} needs a placeholder entry`);
+  }
+});
+
+test("bundle wires the prompt placeholder without touching the prompt value", () => {
+  const bundle = readFileSync(bundlePath, "utf8").replace(/\r\n/g, "\n");
+  assert.ok(bundle.includes('},{className:"h3-prompt-ta"});'), "the prompt textarea must carry the placeholder class");
+  assert.ok(bundle.includes(".h3-prompt-ta::placeholder{color:var(--h3-tx2);opacity:.8;}"), "the placeholder must use the muted color");
+  assert.ok(bundle.includes(".h3-prompt-ta:placeholder-shown{overflow:hidden;}"), "the empty box must not show a scrollbar for the hint");
+  assert.ok(bundle.includes("promptTA.placeholder=promptPlaceholder(S.mode,S.imgSub);"), "the placeholder must follow mode and image sub-mode");
+  assert.ok(bundle.includes("persist();_renderImgRefs();_updPromptPh();"), "changing the image sub-mode must refresh the placeholder");
+  assert.ok(bundle.includes('tx(modeDesc, MODE_DESC[S.mode]||"");\n        _updPromptPh();'), "switching modes must refresh the placeholder");
+  assert.ok(bundle.includes("tx(pCharsEl, `${promptTA.value.length} chars`)"), "the counter must count typed text only");
+  assert.ok(!/=\s*promptTA\.placeholder/.test(bundle), "the placeholder must never be read back as a prompt");
+});
+
 test("bundle node menu returns its own items and fits new nodes once shown", () => {
   const bundle = readFileSync(bundlePath, "utf8");
   assert.ok(/getExtraMenuOptions=function\(\)\{\s+return \[\{/.test(bundle), "the menu hook must return a new list, never push into the canvas argument");
   assert.ok(!bundle.includes("canvasOptions"), "the old canvas-as-options signature must be gone");
   assert.ok(bundle.includes("this._h3_configured=true;"), "loading a saved workflow must keep its stored node size");
   assert.ok(bundle.includes("setTimeout(()=>_fitWhenShown(200),0);"), "a new node must fit once its UI is attached");
+});
+
+test("outputActState enables item actions only with a current output and Compare with any output", () => {
+  assert.deepEqual(outputActState(null, 0), { item: false, compare: false });
+  assert.deepEqual(outputActState(null, 3), { item: false, compare: true });
+  assert.deepEqual(outputActState({ filename: "a.mp4" }, 0), { item: true, compare: false });
+  assert.deepEqual(outputActState({ filename: "a.mp4" }, 2), { item: true, compare: true });
+  assert.deepEqual(outputActState(undefined, undefined), { item: false, compare: false });
+});
+
+test("outputGone clears a saved output missing from the gallery and keeps temp outputs", () => {
+  const key = (it) => `${it.type || "output"}|${String(it.subfolder || "").replace(/\\/g, "/")}|${it.filename}`;
+  const gallery = [{ filename: "h3_00001_.mp4", subfolder: "one-node-minimax-h3", type: "output" }];
+  assert.equal(outputGone({ filename: "h3_00001_.mp4", subfolder: "one-node-minimax-h3", type: "output" }, gallery, key), false);
+  assert.equal(outputGone({ filename: "h3_00001_.mp4", subfolder: "one-node-minimax-h3" }, gallery, key), false);
+  assert.equal(outputGone({ filename: "h3_00002_.mp4", subfolder: "one-node-minimax-h3", type: "output" }, gallery, key), true);
+  assert.equal(outputGone({ filename: "h3_00002_.mp4", subfolder: "one-node-minimax-h3", type: "output" }, [], key), true);
+  assert.equal(outputGone({ filename: "preview_00001_.mp4", subfolder: "one-node-minimax-h3", type: "temp" }, [], key), false);
+  assert.equal(outputGone(null, gallery, key), false);
+  assert.equal(outputGone({ filename: "h3_00002_.mp4", type: "output" }, undefined, key), false);
+});
+
+test("bundle disables output actions with no output", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes("function outputActState(hasCurrent,galleryCount)"), "the bundle must mirror outputActState");
+  assert.ok(bundle.includes("function outputGone(cur,items,keyOf)"), "the bundle must mirror outputGone");
+  assert.ok(bundle.includes(".h3-actbtn:disabled{opacity:.4;cursor:not-allowed;box-shadow:none;}"), "disabled action buttons must look dimmed");
+  assert.ok(bundle.includes(".h3-actbtn:hover:not(:disabled)"), "disabled action buttons must not lift on hover");
+  assert.ok(bundle.includes("[outFavBtn,outOpenBtn,upBtn,outDelBtn].forEach"), "Favorite, Open, Upscale and Delete follow the current output");
+  assert.ok(bundle.includes("No output selected. Generate or pick one from Outputs first."), "disabled item actions must explain why");
+  assert.ok(bundle.includes("No outputs yet. Generate something to compare."), "a disabled Compare must explain why");
+  assert.ok(bundle.includes("if(!upBtn.disabled) upBtn.title=upBtn._tip;"), "the upscale tooltip refresh must not overwrite the disabled tooltip");
+  assert.ok(bundle.includes("outputGone(_curItem,d.videos,mediaKey)"), "a refreshed gallery must drop a deleted output from the preview");
+  const show = bundle.indexOf("const _showVideo=(item,fromFinish)=>{");
+  assert.ok(show > 0 && bundle.slice(show, show + 120).includes("_syncOutActs();"), "showing an output must enable the actions");
 });

@@ -1,5 +1,6 @@
 import os
 import io
+import sys
 import json
 import glob
 import math
@@ -11,6 +12,8 @@ import hashlib
 import threading
 import tempfile
 import zipfile
+import importlib.util
+import inspect
 from copy import deepcopy
 from pathlib import Path
 
@@ -865,11 +868,52 @@ def _spectrum_installed():
         return False
 
 
+def _final_layer_takes_grids(final_layer=None):
+    try:
+        if final_layer is None:
+            from comfy.ldm.minimax.model import FinalLayer as final_layer
+        return "grids" in inspect.signature(final_layer.forward).parameters
+    except Exception:
+        return False
+
+
 @PromptServer.instance.routes.get("/h3one/spectrum_status")
 async def get_spectrum_status(request):
     """Reports whether the SpectrumApplyMiniMaxH3 node from
     ComfyUI-Spectrum-MiniMax-H3 is registered (the Spectrum chip depends on it)."""
-    return web.json_response({"ok": True, "found": _spectrum_installed()})
+    return web.json_response({"ok": True, "found": _spectrum_installed(), "memory_opt_conflict": _final_layer_takes_grids()})
+
+
+SAGE_NODE = "MiniMaxH3MemoryEfficientSageAttentionPatch"
+_MISSING = object()
+
+
+def _sage_status():
+    try:
+        from nodes import NODE_CLASS_MAPPINGS
+        cls = NODE_CLASS_MAPPINGS.get(SAGE_NODE)
+    except Exception:
+        cls = None
+    if cls is None:
+        return {"found": False, "ready": False, "reason": "node"}
+    mod = sys.modules.get(getattr(cls, "__module__", "") or "")
+    archs = getattr(mod, "_cuda_archs", _MISSING) if mod is not None else _MISSING
+    if archs is _MISSING:
+        try:
+            ready = importlib.util.find_spec("sageattention") is not None
+        except Exception:
+            ready = False
+        return {"found": True, "ready": ready, "reason": "" if ready else "package"}
+    if archs is None:
+        return {"found": True, "ready": False, "reason": "package"}
+    if getattr(mod, "_ck", _MISSING) is None:
+        return {"found": True, "ready": False, "reason": "core"}
+    return {"found": True, "ready": True, "reason": ""}
+
+
+@PromptServer.instance.routes.get("/h3one/sage_status")
+async def get_sage_status(request):
+    return web.json_response({"ok": True, **_sage_status()})
 
 
 @PromptServer.instance.routes.get("/h3one/config")

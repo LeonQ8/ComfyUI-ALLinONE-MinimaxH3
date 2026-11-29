@@ -5,7 +5,7 @@
 
 One node. The whole MiniMax H3 video pipeline.
 
-No node graph to build, no wires to connect, no hunting through twelve custom node packs to figure out which workflow is the right one. Pick a mode, drop in your prompt or references, hit **Generate** — the node does the rest.
+No node graph to build, no wires to connect, no hunting through twelve custom node packs to figure out which workflow is the right one. Pick a mode, drop in your prompt or references, hit **Generate** and the node does the rest.
 ## Modes
 
 | Mode | What it does |
@@ -30,29 +30,29 @@ Pick 2-4 outputs from the Library or the outputs strip and open **Compare & Stit
 
 ## Screenshots
 
-**Modes** — switch between modes, R2V, T2V, T2I, I2V, Audio Drive, Keyframes, Extend, Chain.
+**Modes** - switch between modes, R2V, T2V, T2I, I2V, Audio Drive, Keyframes, Extend, Chain.
 
-![ALL in ONE MiniMaxH3 — T2V tab](assets/R2V2.png)
+![ALL in ONE MiniMaxH3 main view](assets/main.png)
 
-**Live Preview** — live preview of your video while sampling.
+**Live Preview** - live preview of your video while sampling.
 
-![ALL in ONE MiniMaxH3 — demo](assets/liveprev.gif)
+![Live Preview while sampling](assets/live-preview.gif)
 
-**Masking** — paint or describe a region, track it, and replace only that area.
+**Masking** - paint or describe a region, track it, and replace only that area.
 
-![Masking demo](assets/Sam3Preview.gif)
+![Mask mode: the dog is tracked and replaced with a robot](assets/mask.gif)
 
-**History** — searchable, with prompt reuse and per-entry preview.
+**History** - searchable, with prompt reuse and per-entry preview.
 
 ![History](assets/history.png)
 
-**Library** — every output in one place: inline preview, favorites, open-folder, delete, RTX upscale hook.
+**Library** - every output in one place: inline preview, favorites, open-folder, delete, RTX upscale hook.
 
 ![Library](assets/library.png)
 
-**Settings** — theme accent, sounds, models.
+**Settings** - theme accent, sounds, models.
 
-![Settings](assets/settings2.png)
+![Settings](assets/settings.png)
 
 ## Requirements
 
@@ -61,6 +61,8 @@ T2V, I2V and R2V run on ComfyUI core alone. Everything else you might need, ever
 The optional **SLA Draft** quality preset is a fast prompt-tweak mode that needs the [ComfyUI-PlagueKind-Nodes](https://github.com/PlagueKind/ComfyUI-PlagueKind-Nodes) pack. It is off by default.
 
 The optional **H3 Memory Opt** chip (off by default) needs the [H3-Optimizations](https://github.com/Zironic/H3-Optimizations) pack and lowers H3's peak VRAM use.
+
+The optional **Spectrum** chip (off by default) needs the [ComfyUI-Spectrum-MiniMax-H3](https://github.com/xmarre/ComfyUI-Spectrum-MiniMax-H3) pack and speeds up sampling.
 
 ## Installation
 
@@ -100,7 +102,7 @@ Before opening a pull request, please read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
-- The "one node" idea and UI approach: Ján — [one-node-flux-2-klein](https://github.com/yanokusnir-ai/one-node-flux-2-klein) and [one-node-gemma-4](https://github.com/yanokusnir-ai/one-node-gemma-4)
+- The "one node" idea and UI approach: Ján, [one-node-flux-2-klein](https://github.com/yanokusnir-ai/one-node-flux-2-klein) and [one-node-gemma-4](https://github.com/yanokusnir-ai/one-node-gemma-4)
 - Chain / Keyframes / Extend wiring: [ComfyUI-H3-Motion-Context-MultiRef](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef) by seitanism
 - Base graphs: the official MiniMax H3 native workflows from Comfy-Org
 - Turbo preset: ComfyUI-MiniMax-H3-Turbo pack
@@ -111,7 +113,7 @@ Before opening a pull request, please read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Support
 
-This node is in **beta** — if something breaks, please [open an issue](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3/issues), it's the fastest way to get it fixed.
+This node is in **beta**. If something breaks, please [open an issue](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3/issues), it's the fastest way to get it fixed.
 
 If you like this node and it saves you a few hours of graph surgery, a coffee is always appreciated.<3
 
@@ -119,4 +121,4 @@ If you like this node and it saves you a few hours of graph surgery, a coffee is
 
 ## License
 
-GPL-3.0 — see [LICENSE](LICENSE).
+GPL-3.0, see [LICENSE](LICENSE).

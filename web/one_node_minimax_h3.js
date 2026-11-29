@@ -6,7 +6,7 @@ import { attachOutputContextMenu } from "./h3_output_context.js";
 import { createLoraPicker, showLoraInfo } from "./h3_lora_picker.js";
 import { createLoraStacks } from "./h3_lora_stacks.js";
 
-const ACCENT_DEFAULT = "#c0a996";
+const ACCENT_DEFAULT = "#78a9f0";
 const SUPPORT_URL = "https://ko-fi.com/leonq8";
 const C = {
   lime:ACCENT_DEFAULT, bg0:"#080808", bg1:"#101010", bg2:"#1c1c1c",
@@ -59,6 +59,16 @@ function knownMode(mode,keys){
   return Array.isArray(keys)&&keys.includes(mode)?mode:"t2v";
 }
 
+function outputActState(hasCurrent,galleryCount){
+  return {item:!!hasCurrent,compare:Number(galleryCount)>0};
+}
+
+function outputGone(cur,items,keyOf){
+  if(!cur||(cur.type||"output")!=="output"||!Array.isArray(items)) return false;
+  const key=keyOf(cur);
+  return !items.some(it=>keyOf(it)===key);
+}
+
 const MODE_HINTS = {
   t2v:"Text to Video - generate a video from a text prompt only. No images or audio needed.",
   i2v:"Image to Video - animate from a first frame, converge to a last frame, or morph between both.",
@@ -84,6 +94,30 @@ const MODE_DESC = {
   mask:"Track a painted or text-selected region and replace it with H3 reference inpainting.",
   image:"Still images with MiniMax H3. Text to image, edit an image, or mix references.",
 };
+
+const PROMPT_DISCOVER_TIP="Or click Discover for ready templates.";
+const PROMPT_PLACEHOLDERS={
+  t2v:"Describe the shot, e.g. A fox trots through fresh snow at dawn, slow tracking shot, soft wind and crunching steps.",
+  i2v:"Describe how the first frame comes alive, e.g. She turns to the window as rain taps the glass.",
+  r2v:"Name references as <Picture 1>, <Video 1>, <Audio 1>, e.g. <Picture 1> dances, copying the moves in <Video 1>.",
+  charsheet:"Describe the character and outfit, e.g. Mara, an elf ranger with silver braids and a hooded leather coat.",
+  audio_drive:"Describe the speaker and setting, e.g. <Picture 1> talks to the camera in a studio, nodding along to <Audio 1>.",
+  keyframes:"Describe the subject once and how it changes, e.g. A paper boat slowly unfolds into a white crane that flies away.",
+  extend:"Describe only what happens next, e.g. The car pulls away and the camera rises above the empty street.",
+  chain:"",
+  mask:"Describe the replacement, e.g. A knight in silver armor from <Picture 1>, making the same moves as the original.",
+  image:{
+    t2i:"Describe style, subject, setting and light, e.g. Cinematic photo of an old fisherman mending nets at dusk.",
+    edit:"Say what changes in @Image1, e.g. Make the jacket red leather and the scene a rainy night, keep the pose.",
+    refmix:"Say what each image brings, e.g. The woman from @Image1 in the outfit from @Image2, painted like @Image3.",
+  },
+};
+function promptPlaceholder(mode,imgSub){
+  const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+  const img=PROMPT_PLACEHOLDERS.image;
+  const ex=mode==="image"?(own(img,imgSub)?img[imgSub]:img.t2i):(own(PROMPT_PLACEHOLDERS,mode)?PROMPT_PLACEHOLDERS[mode]:PROMPT_PLACEHOLDERS.t2v);
+  return ex?`${ex}\n${PROMPT_DISCOVER_TIP}`:"";
+}
 
 const TEMPLATES = {
   t2v:"t2v.json", i2v:"i2v.json", r2v:"r2v.json", audio_drive:"audio_drive.json",
@@ -353,6 +387,31 @@ function matchQualityPreset(flags,table,order){
     if(p&&f.sol===!!p.sol&&f.sage===!!p.sage&&f.kitchen===!!p.kitchen&&f.sla===!!p.sla) return key;
   }
   return "custom";
+}
+
+function optChipState(on,avail){
+  if(avail===false) return on?"missing-on":"missing";
+  return on?"on":"off";
+}
+
+const SPEC_MEM_CLASH_TIP="On this ComfyUI version Spectrum and H3 Memory Opt can't run together, so turning one on turns the other off.";
+
+function specMemClashError(memOn,specOn,conflict){
+  if(!memOn||!specOn||!conflict) return "";
+  return "H3 Memory Opt and Spectrum can't run together on this ComfyUI version. Turn one of them off.";
+}
+
+function sageChipTip(reason){
+  if(reason==="node") return "SageAttention is not available - ComfyUI-KJNodes is not installed. Install it and restart ComfyUI.";
+  if(reason==="core") return "SageAttention is not available - KJNodes needs the comfy-kitchen package and a ComfyUI version with MiniMax H3 support. Update them and restart ComfyUI.";
+  return "SageAttention is not available - ComfyUI-KJNodes is installed but the sageattention 2.x package is missing or too old. Install it and restart ComfyUI.";
+}
+
+function sageRunError(quality,sageOn,sageAvail,reason){
+  if(!sageOn||sageAvail!==false) return "";
+  const fix=reason==="node"?"install ComfyUI-KJNodes and restart ComfyUI.":(reason==="core"?"update ComfyUI and the comfy-kitchen package, then restart ComfyUI.":"install the sageattention 2.x package and restart ComfyUI.");
+  const head=quality==="high"?"High Quality needs SageAttention, which is not available here. Pick Balanced or Native, or ":"SageAttn is on, but SageAttention is not available here. Turn the SageAttn chip off, or ";
+  return head+fix;
 }
 
 // Spectrum Apply MiniMax H3 input values. Mirrored in h3_helpers.mjs
@@ -2088,11 +2147,14 @@ const _finishRun=async(pid=null,failed=false)=>{
 // which modes. Tracked per prompt_id; reconciled against GET /queue so external
 // clears (ComfyUI's own queue panel) are reflected instead of leaking.
 const _QUEUE_MODE_SHORT={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio",keyframes:"KF",extend:"Ext",chain:"Chain",mask:"Mask",image:"Img",charsheet:"Sheet"};
+function resultMedia(list){
+  return Array.isArray(list)?list.filter(it=>it&&it.type!=="input"):[];
+}
 const _mediaItemFromOutput=(out)=>{
   if(!out) return null;
-  const vids=out.videos||out.gifs||null;
-  if(Array.isArray(vids)&&vids.length) return vids[vids.length-1];
-  const imgs=out.images||null;
+  const vids=resultMedia(out.videos||out.gifs);
+  if(vids.length) return vids[vids.length-1];
+  const imgs=resultMedia(out.images);
   if(Array.isArray(imgs)&&imgs.length){
     const im=imgs[imgs.length-1];
     const animated=!!(out.animated&&out.animated.length);
@@ -2306,7 +2368,7 @@ app.registerExtension({
           ...normalizeOutputSettings(saved),
           soundEnabled:    saved.soundEnabled!==undefined?saved.soundEnabled:true,
           sound:           saved.sound||"chime",
-          accent:          (saved.accent&&saved.accent!=="#f0ff41"&&saved.accent.toLowerCase()!=="#00e5ff")?saved.accent:ACCENT_DEFAULT,
+          accent:          (saved.accent&&saved.accent!=="#f0ff41"&&saved.accent.toLowerCase()!=="#c0a996"&&saved.accent.toLowerCase()!=="#00e5ff")?saved.accent:ACCENT_DEFAULT,
           mcLength:        saved.mcLength!==undefined?saved.mcLength:22,
           customW:         saved.customW||960,
           customH:         saved.customH||544,
@@ -2355,7 +2417,7 @@ app.registerExtension({
         const h=String(hex||"").replace("#","");
         if(h.length===3) return h.split("").map(x=>parseInt(x+x,16)).join(",");
         const n=parseInt(h.slice(0,6),16);
-        return isNaN(n)?"192,169,150":`${(n>>16)&255},${(n>>8)&255},${n&255}`;
+        return isNaN(n)?"120,169,240":`${(n>>16)&255},${(n>>8)&255},${n&255}`;
       };
       let _updRecipeFn=null;
       let _syncFitRowFn=null;
@@ -2587,17 +2649,19 @@ function persist(){
           .h3-mode svg{width:12px;height:12px;flex-shrink:0;}
           .h3-mode span{font-size:8.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap;}
           .h3-mode:hover{border-color:var(--h3-line2);color:var(--h3-tx);}
-          .h3-mode:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(192,169,150,.35);}
-          .h3-mode.on{background:linear-gradient(150deg,var(--h3accent),#e8d5c0);border-color:transparent;color:#141414;}
+          .h3-mode:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(var(--h3accent-rgb),.35);}
+          .h3-mode.on{background:linear-gradient(150deg,var(--h3accent),color-mix(in srgb,var(--h3accent) 40%,#ffffff));border-color:transparent;color:#141414;}
           .h3-mode.on span{color:#141414;}
           .h3-topbtn{width:26px;height:26px;border-radius:8px;background:transparent;border:1px solid transparent;color:var(--h3-tx2);cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;transition:border-color .15s,color .15s,background-color .15s;flex-shrink:0;}
           .h3-topbtn:hover{background:var(--h3-card);border-color:var(--h3-line2);color:var(--h3-tx);}
-          .h3-topbtn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(192,169,150,.35);}
+          .h3-topbtn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(var(--h3accent-rgb),.35);}
           .h3-topbtn svg{width:13px;height:13px;}
           /* cards */
           .h3-card{background:var(--h3-card);border:1px solid var(--h3-line);border-radius:13px;padding:11px 12px;display:flex;flex-direction:column;gap:8px;}
           .h3-ctitle{font-size:12.5px;font-weight:700;color:var(--h3-tx);}
           .h3-cdesc{font-size:10px;color:var(--h3-tx2);line-height:1.5;}
+          .h3-prompt-ta::placeholder{color:var(--h3-tx2);opacity:.8;}
+          .h3-prompt-ta:placeholder-shown{overflow:hidden;}
           /* recipe line: 2-line spec chips in a fixed 4-column grid with hairline dividers */
           .h3-recipe{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--h3-card);border:1px solid var(--h3-line);border-radius:10px;overflow:hidden;font-variant-numeric:tabular-nums;}
           .h3-chip{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:1px;background:var(--h3-field);border:none;border-radius:0;box-shadow:none;padding:5px 9px;min-width:0;overflow:hidden;text-align:left;position:relative;}
@@ -2621,13 +2685,14 @@ function persist(){
           .h3-actbtn svg{width:11px;height:11px;flex-shrink:0;}
           .h3-actbtn.ico{padding:0 7px;}
           .h3-actbtn.ico svg{width:12px;height:12px;}
-          .h3-actbtn:hover{border-color:var(--h3accent);color:var(--h3accent);background:linear-gradient(180deg,#313131,#232323);transform:translateY(-1px);box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 2px 6px rgba(0,0,0,.5);}
-          .h3-actbtn:active{transform:translateY(0);background:linear-gradient(180deg,#1a1a1a,#212121);box-shadow:inset 0 1px 3px rgba(0,0,0,.5);}
-          .h3-actbtn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(192,169,150,.35);}
-          .h3-actbtn.on{background:linear-gradient(150deg,var(--h3accent),#e8d5c0);border-color:transparent;border-bottom-color:rgba(0,0,0,.25);color:#141414;box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 2px 8px rgba(192,169,150,.3);}
+          .h3-actbtn:hover:not(:disabled){border-color:var(--h3accent);color:var(--h3accent);background:linear-gradient(180deg,#313131,#232323);transform:translateY(-1px);box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 2px 6px rgba(0,0,0,.5);}
+          .h3-actbtn:active:not(:disabled){transform:translateY(0);background:linear-gradient(180deg,#1a1a1a,#212121);box-shadow:inset 0 1px 3px rgba(0,0,0,.5);}
+          .h3-actbtn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(var(--h3accent-rgb),.35);}
+          .h3-actbtn.on{background:linear-gradient(150deg,var(--h3accent),color-mix(in srgb,var(--h3accent) 40%,#ffffff));border-color:transparent;border-bottom-color:rgba(0,0,0,.25);color:#141414;box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 2px 8px rgba(var(--h3accent-rgb),.3);}
           .h3-actbtn.on:hover{color:#141414;filter:brightness(1.07);}
-          .h3-actbtn.danger:hover{border-color:rgba(255,128,128,.55);color:var(--h3-err);}
+          .h3-actbtn.danger:hover:not(:disabled){border-color:rgba(255,128,128,.55);color:var(--h3-err);}
           .h3-actbtn.warn{border-color:rgba(255,194,102,.4);}
+          .h3-actbtn:disabled{opacity:.4;cursor:not-allowed;box-shadow:none;}
           /* seed chip over the preview */
           .h3-previewmeta{position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:6px;z-index:4;}
           .h3-previewmeta .h3-seedchip{position:static;}
@@ -2638,7 +2703,7 @@ function persist(){
           .h3-seedbtn svg{width:9px;height:9px;flex-shrink:0;}
           .h3-seedbtn:hover{border-color:var(--h3accent);color:var(--h3accent);background:linear-gradient(180deg,#313131,#232323);transform:translateY(-1px);box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 2px 5px rgba(0,0,0,.5);}
           .h3-seedbtn:active{transform:translateY(0);box-shadow:inset 0 1px 3px rgba(0,0,0,.5);}
-          .h3-seedbtn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(192,169,150,.35);}
+          .h3-seedbtn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(var(--h3accent-rgb),.35);}
           .h3-seedbtn.ok{border-color:var(--h3-ok);color:var(--h3-ok);}
           .h3-seedbtn.err{border-color:var(--h3-err);color:var(--h3-err);}
           /* live preview chip over the preview */
@@ -2656,7 +2721,7 @@ function persist(){
           .h3-tgl .thumb{position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#cfcfcf;transition:left .2s,background-color .2s;}
           .h3-tgl.on{background:var(--h3accent);}
           .h3-tgl.on .thumb{left:19px;background:#141414;}
-          .h3-tgl:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(192,169,150,.35);}
+          .h3-tgl:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(var(--h3accent-rgb),.35);}
           @media (prefers-reduced-motion:reduce){ .h3-mode,.h3-topbtn,.h3-rmbtn,.h3-tgl,.h3-mtgl,.h3-actbtn,.h3-seedbtn{transition:none;} .h3-livechip .lcdot{animation:none;} }
         `;
         document.head.appendChild(styleEl);
@@ -2809,7 +2874,7 @@ function persist(){
       const accWrap=mk("div",{marginBottom:"12px"});
       accWrap.appendChild(cap("Accent colour"));
       const accRow=mk("div",{display:"flex",gap:"6px",alignItems:"center"});
-      const swatches=["#c0a996","#00e5ff","#a259ff","#ff6b6b","#4ade80","#ffb347"];
+      const swatches=["#78a9f0","#c0a996","#00e5ff","#a259ff","#ff6b6b","#4ade80","#ffb347"];
       const _syncSwatches=()=>{
         accRow.querySelectorAll(".h3-swatch").forEach(x=>{
           x.style.borderColor=(x.dataset.sw||"").toLowerCase()===(S.accent||"").toLowerCase()?"#fff":"transparent";
@@ -2946,10 +3011,10 @@ function persist(){
           } else {
             const wrapV=mk("div",{position:"relative",flex:"1 1 0",minHeight:"0",display:"flex",flexDirection:"column"});
             const v=mk("video",{width:"100%",flex:"1 1 0",minHeight:"0",height:"0",borderRadius:"8px",background:"#000",objectFit:"contain",outline:"none"},{controls:true,src:vurl});
-            const exBtn=mk("button",{position:"absolute",top:"8px",right:"8px",background:"rgba(12,12,12,.82)",border:`1px solid rgba(192,169,150,.5)`,borderRadius:"7px",padding:"4px 10px",fontSize:"9px",fontWeight:"700",color:C.lime,cursor:"pointer",outline:"none",display:"flex",alignItems:"center",gap:"5px",backdropFilter:"blur(6px)",zIndex:"2",transition:"border-color .15s"});
+            const exBtn=mk("button",{position:"absolute",top:"8px",right:"8px",background:"rgba(12,12,12,.82)",border:`1px solid rgba(var(--h3accent-rgb),.5)`,borderRadius:"7px",padding:"4px 10px",fontSize:"9px",fontWeight:"700",color:C.lime,cursor:"pointer",outline:"none",display:"flex",alignItems:"center",gap:"5px",backdropFilter:"blur(6px)",zIndex:"2",transition:"border-color .15s"});
             tx(exBtn,"Send to Extend");
             exBtn.onmouseenter=()=>{exBtn.style.borderColor=C.lime;};
-            exBtn.onmouseleave=()=>{exBtn.style.borderColor="rgba(192,169,150,.5)";};
+            exBtn.onmouseleave=()=>{exBtn.style.borderColor="rgba(var(--h3accent-rgb),.5)";};
             exBtn.onclick=async()=>{
               exBtn.disabled=true;tx(exBtn,"Sending...");
               try{
@@ -2966,7 +3031,7 @@ function persist(){
                 tx(exBtn,"File missing");
                 exBtn.style.borderColor="rgba(220,80,80,.6)";
                 exBtn.style.color="#ff8a8a";
-                setTimeout(()=>{tx(exBtn,"Send to Extend");exBtn.style.borderColor="rgba(192,169,150,.5)";exBtn.style.color=C.lime;},2600);
+                setTimeout(()=>{tx(exBtn,"Send to Extend");exBtn.style.borderColor="rgba(var(--h3accent-rgb),.5)";exBtn.style.color=C.lime;},2600);
               }
             };
             wrapV.append(v,exBtn);
@@ -4107,7 +4172,7 @@ function persist(){
         transition:"border-color .15s",lineHeight:"1.5",
         width:"100%",boxSizing:"border-box",minHeight:"70px",
         id:"h3one-prompt-textarea","data-pa-h3-prompt":"1",
-      });
+      },{className:"h3-prompt-ta"});
       promptTA.value=S.prompt;
       promptTA.onfocus=()=>promptTA.style.borderColor=C.lime;
       promptTA.onblur=()=>promptTA.style.borderColor=C.border;
@@ -4115,6 +4180,8 @@ function persist(){
       const _updChars=()=>{ tx(pCharsEl, `${promptTA.value.length} chars`); };
       promptTA.oninput=()=>{S.prompt=promptTA.value;persist();_updChars();};
       const _setPrompt=(t)=>{ S.prompt=t; promptTA.value=t; persist(); _updChars(); if(S.mode==="chain"&&S.chainClips.length){ S.chainClips[0].prompt=t; chainArea._render(); } };
+      const _updPromptPh=()=>{ promptTA.placeholder=promptPlaceholder(S.mode,S.imgSub); };
+      _updPromptPh();
       if(!self.__promptLinkHooked){
         self.__promptLinkHooked=true;
         api.addEventListener("executed",(evt)=>{
@@ -4359,7 +4426,7 @@ function persist(){
       imgSubCapRow.append(imgSubCap,infoIcon("Text to Image: prompt only, no references.\nImage Edit: one source image is the canvas, the prompt describes the edits.\nReference Mix: up to 9 reference images, each can own identity, pose, style, composition and more. Describe them in the prompt with @Image1, @Image2..."));
       const imgSubDD=DD(["Text to Image","Image Edit","Reference Mix"],_imgModeKey[S.imgSub]||"Text to Image",v=>{
         S.imgSub=Object.keys(_imgModeKey).find(k=>_imgModeKey[k]===v)||"t2i";
-        persist();_renderImgRefs();
+        persist();_renderImgRefs();_updPromptPh();
       });
       imgSubRow.append(imgSubCapRow,imgSubDD.el);
       const imgGeomRow=mk("div",{display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap"});
@@ -5400,6 +5467,7 @@ function persist(){
         fpsNI.setVal(maskFps?24:S.fps);
         params.style.display=S.mode==="image"?"none":"grid";
         tx(modeDesc, MODE_DESC[S.mode]||"");
+        _updPromptPh();
         if(S.mode==="i2v"){ modeHdr.style.display="flex"; modeTitle.textContent="Image to Video"; i2vArea.style.display="flex"; }
         else if(S.mode==="r2v"){ modeHdr.style.display="flex"; modeTitle.textContent="Reference to Video"; _renderRefs(); refArea.style.display="flex"; }
         else if(S.mode==="audio_drive"){ modeHdr.style.display="flex"; modeTitle.textContent="Audio Drive"; _renderRefs(); refArea.style.display="flex"; adArea.style.display="flex"; }
@@ -5566,7 +5634,7 @@ function persist(){
       const qualRow=mk("div",{display:"flex",flexDirection:"column",gap:"3px"});
       const qualCapRow=mk("div",{display:"flex",alignItems:"center",gap:"4px"});
       const qualCap=mk("div",{fontSize:"10px",color:C.text});tx(qualCap,"Quality");
-      qualCapRow.append(qualCap,infoIcon("The sampling pipeline, not the pixel size. Use the chips below to switch each accelerator on or off - Quality follows, and any manual mix shows as Custom.\nTurbo: Turbo LoRA + 6-step distilled sampler. Fastest, visibly lower quality - needs the Turbo LoRA set in Settings.\nSpeed: block sparse Sol-Attn only. Fastest normal pipeline, tiny quality tradeoff.\nBalanced: block sparse Sol-Attn only.\nHigh Quality: full SageAttention only - slowest, maximum fidelity.\nKitchen: ComfyUI's built-in Comfy Kitchen attention (pip install comfy-kitchen) - can run alone or with block sparse Sol-Attn, never with SageAttention.\nSLA Draft: H3 SLA Attention (ComfyUI-PlagueKind-Nodes) + Kitchen + a turbo LoRA, defaults to er_sde/beta at 6 steps. Fastest for prompt-tweak drafts, weaker prompt adherence - drafts only, not final quality. Sampler, scheduler and steps are only defaults: you can change them freely and the run uses your choice.\nSpectrum: step-skipping acceleration (ComfyUI-Spectrum-MiniMax-H3). Approximate, stacks with every chip above and with Turbo. Best with res_multistep, er_sde, euler or the turbo sampler; other samplers fall back to native automatically. Compare same seed on/off.\nNative: core ComfyUI H3 pipeline, no accelerators - needs no extra packs."));
+      qualCapRow.append(qualCap,infoIcon("The sampling pipeline, not the pixel size. Use the chips below to switch each accelerator on or off - Quality follows, and any manual mix shows as Custom.\nTurbo: Turbo LoRA + 6-step distilled sampler. Fastest, visibly lower quality - needs the Turbo LoRA set in Settings.\nSpeed: block sparse Sol-Attn only. Fastest normal pipeline, tiny quality tradeoff.\nBalanced: block sparse Sol-Attn only.\nHigh Quality: full SageAttention only - slowest, maximum fidelity. Needs ComfyUI-KJNodes and the sageattention 2.x package.\nKitchen: ComfyUI's built-in Comfy Kitchen attention (pip install comfy-kitchen) - can run alone or with block sparse Sol-Attn, never with SageAttention.\nSLA Draft: H3 SLA Attention (ComfyUI-PlagueKind-Nodes) + Kitchen + a turbo LoRA, defaults to er_sde/beta at 6 steps. Fastest for prompt-tweak drafts, weaker prompt adherence - drafts only, not final quality. Sampler, scheduler and steps are only defaults: you can change them freely and the run uses your choice.\nSpectrum: step-skipping acceleration (ComfyUI-Spectrum-MiniMax-H3). Approximate, stacks with every chip above and with Turbo. Best with res_multistep, er_sde, euler or the turbo sampler; other samplers fall back to native automatically. Compare same seed on/off.\nNative: core ComfyUI H3 pipeline, no accelerators - needs no extra packs."));
       const qualDD=DD(["Turbo (Speed LoRA)","Speed","Balanced","High Quality","Native","SLA Draft","Custom"],_QL[S.quality]||"Custom",v=>{
         const key=Object.keys(_QL).find(k=>_QL[k]===v)||"custom";
         if(key!=="custom"){
@@ -5587,25 +5655,33 @@ function persist(){
         if(typeof _syncLiveToggle==="function") _syncLiveToggle();
       });
       qualRow.append(qualCapRow,qualDD.el);
-      const optRow=mk("div",{display:"flex",gap:"5px",flexWrap:"wrap"});
+      const optRow=mk("div",{display:"flex",flexWrap:"wrap",gap:"4px 0",alignItems:"flex-end"});
       const _optChipSyncs=[];
+      const _OPT_CHIP_LOOK={
+        on:{background:C.lime,color:"#111",border:`1px solid ${C.lime}`,cursor:"pointer"},
+        off:{background:C.bg2,color:C.muted,border:`1px solid ${C.border}`,cursor:"pointer"},
+        missing:{background:C.bg2,color:"rgba(176,176,176,.55)",border:`1px dashed ${C.borderH}`,cursor:"not-allowed"},
+        "missing-on":{background:"rgba(255,194,102,.08)",color:C.warn,border:`1px dashed ${C.warn}`,cursor:"pointer"},
+      };
       const _mkOptChip=(key,label,opts)=>{
         const o=opts||{};
-        const chip=mk("button",{borderRadius:"6px",padding:"3px 9px",fontSize:"9px",fontWeight:"700",cursor:"pointer",outline:"none",transition:"background .15s,color .15s,border-color .15s"});
+        const chip=mk("button",{borderRadius:"6px",padding:"3px 8px",fontSize:"9px",fontWeight:"700",lineHeight:"15px",whiteSpace:"nowrap",flexShrink:"0",cursor:"pointer",outline:"none",transition:"background .15s,color .15s,border-color .15s"},{type:"button"});
+        tx(chip,label);
         const _sync=()=>{
-          const dis=!!(o.disabled&&o.disabled());
           const on=!!S[key];
-          chip.style.background=dis?(on?C.bg3:C.bg2):(on?C.lime:C.bg2);
-          chip.style.color=dis?C.muted:(on?"#111":C.muted);
-          chip.style.border=`1px solid ${dis?(on?C.border:C.border):(on?C.lime:C.border)}`;
-          chip.style.cursor=dis?"not-allowed":"pointer";
-          tx(chip,(on?"✓ ":"· ")+label+(dis?" ⚠":""));
-          chip.title=dis?(o.disabledTip||label+" is not available right now"):((on?"Enabled":"Disabled")+" - click to "+(on?"disable":"enable"));
+          const state=optChipState(on,!(o.disabled&&o.disabled()));
+          Object.assign(chip.style,_OPT_CHIP_LOOK[state]);
+          chip.setAttribute("aria-pressed",String(on));
+          chip.setAttribute("aria-disabled",String(state==="missing"));
+          const tip=typeof o.disabledTip==="function"?o.disabledTip():(o.disabledTip||label+" is not available right now.");
+          const note=typeof o.note==="function"?o.note():"";
+          chip.title=state==="missing"?tip:(state==="missing-on"?tip+" Click to turn it off.":((on?"Enabled":"Disabled")+" - click to "+(on?"disable":"enable")+(note?". "+note:"")));
         };
         chip.onclick=()=>{
-          if(o.disabled&&o.disabled()) return;
+          if(o.disabled&&o.disabled()&&!S[key]) return;
           S[key]=!S[key];
-          if(S[key]&&Array.isArray(o.excl)) o.excl.forEach(k=>{ S[k]=false; });
+          const ex=typeof o.excl==="function"?o.excl():o.excl;
+          if(S[key]&&Array.isArray(ex)) ex.forEach(k=>{ S[k]=false; });
           S.quality=_matchQ();
           qualDD.set(_QL[S.quality]);
           _syncOptChips();persist();
@@ -5650,18 +5726,46 @@ function persist(){
       };
       _checkH3MemoryAvail();
       let _spectrumAvail=null;
+      let _specMemConflict=false;
       const _checkSpectrumAvail=async()=>{
         try{
           const r=await fetch("/h3one/spectrum_status");
           const d=await r.json();
           _spectrumAvail=!!(d&&d.found);
+          _specMemConflict=!!(d&&d.memory_opt_conflict);
         }catch(e){ _spectrumAvail=false; }
         _syncOptChips();
       };
       _checkSpectrumAvail();
-      optRow.append(
+      let _sageAvail=null;
+      let _sageReason="";
+      const _checkSageAvail=async()=>{
+        try{
+          const r=await fetch("/h3one/sage_status");
+          const d=r.ok?await r.json():null;
+          _sageAvail=(d&&d.ok)?!!d.ready:null;
+          _sageReason=(d&&d.reason)||"";
+        }catch(e){ _sageAvail=null; }
+        _syncOptChips();
+      };
+      _checkSageAvail();
+      const _optGroup=(name,chips)=>{
+        const g=mk("div",{display:"flex",flexDirection:"column",gap:"3px",flexShrink:"0"});
+        const capEl=mk("div",{fontSize:"8px",fontWeight:"700",color:C.muted,opacity:".7",textTransform:"uppercase",letterSpacing:".07em",lineHeight:"10px"});
+        tx(capEl,name);
+        const r=mk("div",{display:"flex",gap:"4px",flexWrap:"nowrap"});
+        r.append(...chips);
+        g.append(capEl,r);
+        return g;
+      };
+      const optSep=mk("div",{width:"1px",alignSelf:"stretch",background:C.border,margin:"0 8px",flexShrink:"0"});
+      optRow.append(_optGroup("Attention",[
         _mkOptChip("optSol","Block Sparse",{excl:["optSla"]}),
-        _mkOptChip("optSage","SageAttn",{excl:["optKitchen","optSla"]}),
+        _mkOptChip("optSage","SageAttn",{
+          excl:["optKitchen","optSla"],
+          disabled:()=>_sageAvail===false,
+          disabledTip:()=>S.optSage?sageRunError(S.quality,true,false,_sageReason):sageChipTip(_sageReason),
+        }),
         _mkOptChip("optKitchen","Kitchen",{
           excl:["optSage"],
           disabled:()=>_kitchenAvail===false,
@@ -5672,15 +5776,20 @@ function persist(){
           disabled:()=>_slaAvail===false,
           disabledTip:"H3 SLA Attention is not available - install ComfyUI-PlagueKind-Nodes and restart ComfyUI.",
         }),
+      ]),optSep,_optGroup("Extras",[
         _mkOptChip("optH3Memory","H3 Memory Opt",{
+          excl:()=>_specMemConflict?["optSpectrum"]:[],
+          note:()=>_specMemConflict?SPEC_MEM_CLASH_TIP:"",
           disabled:()=>_h3MemoryAvail!==true,
           disabledTip:"H3 Memory Optimization is not available - install H3-Optimizations and restart ComfyUI.",
         }),
         _mkOptChip("optSpectrum","Spectrum",{
+          excl:()=>_specMemConflict?["optH3Memory"]:[],
+          note:()=>_specMemConflict?SPEC_MEM_CLASH_TIP:"",
           disabled:()=>_spectrumAvail===false,
           disabledTip:"Spectrum is not available - install ComfyUI-Spectrum-MiniMax-H3 and restart ComfyUI.",
-        })
-      );
+        }),
+      ]));
       const SAMPLERS=["euler","euler_cfg_pp","euler_ancestral","euler_ancestral_cfg_pp","heun","heunpp2","exp_heun_2_x0","exp_heun_2_x0_sde","dpm_2","dpm_2_ancestral","lms","dpm_fast","dpm_adaptive","dpmpp_2s_ancestral","dpmpp_2s_ancestral_cfg_pp","dpmpp_sde","dpmpp_sde_gpu","dpmpp_2m","dpmpp_2m_cfg_pp","dpmpp_2m_sde","dpmpp_2m_sde_gpu","dpmpp_2m_sde_heun","dpmpp_2m_sde_heun_gpu","dpmpp_3m_sde","dpmpp_3m_sde_gpu","ddpm","lcm","ipndm","ipndm_v","deis","res_multistep","res_multistep_cfg_pp","res_multistep_ancestral","res_multistep_ancestral_cfg_pp","gradient_estimation","gradient_estimation_cfg_pp","er_sde","seeds_2","seeds_3","sa_solver","sa_solver_pece","ddim","uni_pc","uni_pc_bh2","legacy_rk","rk","rk_beta","deis_3m_ode","deis_2m_ode","deis_3m","deis_2m","res_6s_ode","res_5s_ode","res_3s_ode","res_2s_ode","res_3m_ode","res_2m_ode","res_6s","res_5s","res_3s","res_2s","res_3m","res_2m"];
       const SCHEDULERS=["simple","sgm_uniform","karras","exponential","ddim_uniform","beta","normal","linear_quadratic","kl_optimal","bong_tangent","beta57"];
       const samplerRow=mk("div",{display:"flex",flexDirection:"column",gap:"3px"});
@@ -5836,7 +5945,7 @@ function persist(){
       const loraHdr=mk("div",{display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer",userSelect:"none"});
       const loraTitle=mk("div",{fontSize:"9px",fontWeight:"700",letterSpacing:".1em",textTransform:"uppercase",color:C.muted});
       tx(loraTitle,"Advanced");
-      const loraSub=mk("div",{fontSize:"10px",color:C.muted,marginLeft:"auto",marginRight:"6px"});tx(loraSub,"LoRAs — none loaded");
+      const loraSub=mk("div",{fontSize:"10px",color:C.muted,marginLeft:"auto",marginRight:"6px"});tx(loraSub,"No LoRAs loaded");
       const loraGlob=mk("button",{fontSize:"9px",fontWeight:"700",color:C.muted,border:`1px solid ${C.border}`,background:"transparent",borderRadius:"6px",padding:"2px 8px",cursor:"pointer",marginRight:"6px",outline:"none",transition:"color .15s,border-color .15s,opacity .15s"},{type:"button",title:"Toggle all LoRAs in the current mode"});
       tx(loraGlob,"Enable all");
       loraGlob.onmouseenter=()=>{ if(!loraGlob.disabled){ loraGlob.style.borderColor=C.lime; loraGlob.style.color=C.lime; } };
@@ -5944,7 +6053,7 @@ function persist(){
         addLoraBtn.style.display=S.loras.filter(l=>l&&l.name).length>=10?"none":"";
         const named=S.loras.filter(l=>l&&l.name);
         const onCount=named.filter(l=>l.enabled!==false).length;
-        tx(loraSub, named.length?named.length+" selected · "+onCount+" on":"LoRAs — none loaded");
+        tx(loraSub, named.length?named.length+" selected · "+onCount+" on":"No LoRAs loaded");
         const allOn=named.length&&named.every(l=>l.enabled!==false);
         tx(loraGlob, named.length?(allOn?"Disable all":"Enable all"):"Enable all");
         loraGlob.disabled=!named.length;
@@ -6357,6 +6466,7 @@ function persist(){
         b.appendChild(b._lbl);
         if(opts.iconOnly) b._lbl.style.display="none";
         if(opts.title) b.title=opts.title;
+        b._tip=opts.title||"";
         b.onclick=cb;
         return b;
       };
@@ -6391,27 +6501,24 @@ function persist(){
       const _updUpBtnTitle=()=>{
         _updUpMethodLbl();
         const rtx=S.upscaleMethod==="rtx";
-        if(rtx){
-          upBtn.title="Upscale "+S.upscaleFactor+"x via RTX VSR\nNo model needed - uses your GPU's super resolution";
-          upBtn.classList.remove("warn");
-          return;
-        }
         const d=S.models.upscaleDit, v=S.models.upscaleVae;
-        if(d&&d!=="none"&&v&&v!=="none"){
-          upBtn.title="Upscale "+S.upscaleFactor+"x via SeedVR2\nDiT: "+d+"\nVAE: "+v;
+        if(rtx){
+          upBtn._tip="Upscale "+S.upscaleFactor+"x via RTX VSR\nNo model needed - uses your GPU's super resolution";
+          upBtn.classList.remove("warn");
+        }else if(d&&d!=="none"&&v&&v!=="none"){
+          upBtn._tip="Upscale "+S.upscaleFactor+"x via SeedVR2\nDiT: "+d+"\nVAE: "+v;
           upBtn.classList.remove("warn");
         }else{
-          upBtn.title="Upscale via SeedVR2\nNo upscale model selected - open Settings";
+          upBtn._tip="Upscale via SeedVR2\nNo upscale model selected - open Settings";
           upBtn.classList.add("warn");
         }
+        if(!upBtn.disabled) upBtn.title=upBtn._tip;
       };
-      galleryActs.append(
-        actBtn("",()=>_favCurrent(),{icon:ICON_FAV,iconOnly:true,title:"Favorite this output"}),
-        actBtn("Open",()=>_openCurrent(),{icon:ICON_OPEN}),
-        upBtn,upFactorWrap,
-        actBtn("Compare",()=>openCompare(),{icon:ICON_CMP,title:"Open the Video Compare + Stitch page. Pick 2-4 outputs to compare side by side or stitch them into one clip."}),
-        actBtn("",()=>_delCurrent(),{icon:ICON_DEL,iconOnly:true,danger:true,title:"Delete this output"})
-      );
+      const outFavBtn=actBtn("",()=>_favCurrent(),{icon:ICON_FAV,iconOnly:true,title:"Favorite this output"});
+      const outOpenBtn=actBtn("Open",()=>_openCurrent(),{icon:ICON_OPEN});
+      const outCmpBtn=actBtn("Compare",()=>openCompare(),{icon:ICON_CMP,title:"Open the Video Compare + Stitch page. Pick 2-4 outputs to compare side by side or stitch them into one clip."});
+      const outDelBtn=actBtn("",()=>_delCurrent(),{icon:ICON_DEL,iconOnly:true,danger:true,title:"Delete this output"});
+      galleryActs.append(outFavBtn,outOpenBtn,upBtn,upFactorWrap,outCmpBtn,outDelBtn);
       const saveTogBtn=mk("button",{}, {type:"button",className:"h3-actbtn"+(S.autoSave?" on":"")});
       saveTogBtn._lbl=mk("span",{}, {textContent:S.autoSave?"Save On":"Save Off"});
       saveTogBtn.appendChild(saveTogBtn._lbl);
@@ -6508,8 +6615,24 @@ function persist(){
 
       let _galItems=[];
       let _curItem=null;
+      const _syncOutActs=()=>{
+        const st=outputActState(_curItem,_galItems.length);
+        [outFavBtn,outOpenBtn,upBtn,outDelBtn].forEach(b=>{
+          b.disabled=!st.item;
+          b.title=st.item?b._tip:"No output selected. Generate or pick one from Outputs first.";
+        });
+        outCmpBtn.disabled=!st.compare;
+        outCmpBtn.title=st.compare?outCmpBtn._tip:"No outputs yet. Generate something to compare.";
+      };
+      _syncOutActs();
+      const _clearPreview=()=>{
+        vidEl.src="";vidEl.style.display="none";imgEl.src="";imgEl.style.display="none";placeholder.style.display="flex";
+        _curItem=null;
+        _syncOutActs();
+      };
       const _showVideo=(item,fromFinish)=>{
         _curItem=item;
+        _syncOutActs();
         if(_cmpMode) _exitCompare();
         const imageCompare=S.mode==="image"&&["edit","refmix"].includes(S.imgSub)&&_cmpImageRefs.length>0&&_isImageItem(item);
         const upscaleCompare=!!(_upResult&&mediaKey(item)===_upResult.media_key);
@@ -6578,8 +6701,7 @@ function persist(){
         if(!_curItem) return;
         if(!confirm("Delete "+_curItem.filename+"?")) return;
         await fetch("/h3one/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:_curItem.filename,subfolder:_curItem.subfolder||""})}).catch(()=>{});
-        vidEl.src="";vidEl.style.display="none";imgEl.src="";imgEl.style.display="none";placeholder.style.display="flex";
-        _curItem=null;
+        _clearPreview();
         _loadGallery();
       };
       const _runUpscale=async()=>{
@@ -6651,11 +6773,14 @@ function persist(){
       };
       const _loadGallery=async()=>{
         galleryBox.innerHTML="";
+        const shown=_curItem;
         try{
           const r=await fetch("/h3one/gallery");
           const d=await r.json();
           _galItems=d.videos||[];
+          if(r.ok&&shown===_curItem&&outputGone(_curItem,d.videos,mediaKey)) _clearPreview();
         }catch(e){ _galItems=[]; }
+        _syncOutActs();
         if(!_galItems.length){
           const empty=mk("div",{fontSize:"9px",color:C.muted,padding:"6px 0"});
           tx(empty,"No outputs yet.");
@@ -6688,7 +6813,7 @@ function persist(){
       // -- GENERATE ROW ------------------------------------------------------
       const genRow=mk("div",{display:"flex",gap:"0",alignItems:"stretch",width:"100%",boxSizing:"border-box",flexShrink:"0"});
       const genBtn=mk("button",{
-        background:"linear-gradient(120deg,var(--h3accent),#e8d5c0)",color:"#141414",border:"none",borderRadius:"10px",
+        background:"linear-gradient(120deg,var(--h3accent),color-mix(in srgb,var(--h3accent) 40%,#ffffff))",color:"#141414",border:"none",borderRadius:"10px",
         padding:"0",height:"42px",fontSize:"13px",fontWeight:"800",
         cursor:"pointer",flex:"1",letterSpacing:".06em",
         display:"flex",alignItems:"center",justifyContent:"center",gap:"9px",
@@ -6804,7 +6929,7 @@ function persist(){
         _showLiveChip(false);
         genBtn.disabled=false;
         tx(genBtnLbl,"Generate");
-        genBtn.style.background="linear-gradient(120deg,var(--h3accent),#e8d5c0)";genBtn.style.backgroundSize="";
+        genBtn.style.background="linear-gradient(120deg,var(--h3accent),color-mix(in srgb,var(--h3accent) 40%,#ffffff))";genBtn.style.backgroundSize="";
         genBtn.style.animation="none";genBtn.style.color="#141414";
         stopBtn.style.maxWidth="0";stopBtn.style.minWidth="0";stopBtn.style.width="0";stopBtn.style.opacity="0";stopBtn.style.padding="0";stopBtn.style.marginLeft="0";
         progWrap.style.display="none";progFill.style.width="0%";
@@ -7044,6 +7169,8 @@ function persist(){
           const f=resolveQualityFlags(S.optSol,S.optSage,S.optKitchen,S.optSla);
           const useSol=f.sol, useSage=f.sage, useKitchen=f.kitchen;
           useSla=f.sla;
+          const sageErr=sageRunError(S.quality,useSage,_sageAvail,_sageReason);
+          if(sageErr) throw new Error(sageErr);
           const insSol=()=>{
             const sol=newId();
             wf[sol]={class_type:"BlockSparseAttention",inputs:{
@@ -7195,7 +7322,7 @@ function persist(){
             wf["9"].inputs.model=["lp",0];
           }
         }
-        if(S.optSpectrum&&wf["7"]&&Array.isArray(wf["7"].inputs.model)){
+        if(S.optSpectrum&&_spectrumAvail===true&&wf["7"]&&Array.isArray(wf["7"].inputs.model)){
           let spId=600;
           while(wf[String(spId)]) spId++;
           const sp=String(spId);
@@ -7342,6 +7469,10 @@ function persist(){
 
       const _buildWorkflow=async()=>{
         const mode=S.mode;
+        if(mode!=="image"&&mode!=="charsheet"){
+          const clash=specMemClashError(S.optH3Memory,S.optSpectrum,_specMemConflict);
+          if(clash) throw new Error(clash);
+        }
         if(mode==="chain") return _buildChain();
         if(mode==="image") return _buildImage();
         if(mode==="charsheet") return _buildCharSheet();
@@ -7595,6 +7726,8 @@ function persist(){
           const f=resolveQualityFlags(S.optSol,S.optSage,S.optKitchen,S.optSla);
           const useSol=f.sol, useSage=f.sage, useKitchen=f.kitchen;
           useSla=f.sla;
+          const sageErr=sageRunError(S.quality,useSage,_sageAvail,_sageReason);
+          if(sageErr) throw new Error(sageErr);
           const insSol=()=>{
             const sol=newId();
             wf[sol]={class_type:"BlockSparseAttention",inputs:{
@@ -7656,7 +7789,7 @@ function persist(){
             if(sched) sched.inputs.model=[sla,0];
           });
         }
-        if(S.optSpectrum){
+        if(S.optSpectrum&&_spectrumAvail===true){
           const firstGuider=wf["c0:guider"];
           const spSrc=(firstGuider&&Array.isArray(firstGuider.inputs.model))?firstGuider.inputs.model:["s:5",0];
           const sp=newId();
@@ -7709,7 +7842,7 @@ function persist(){
         _activePromptId=null;
         S.generating=true;
         genBtn.disabled=true;tx(genBtnLbl,"Generating...");
-        genBtn.style.background="linear-gradient(270deg,var(--h3accent),#e8d5c0,#a259ff,var(--h3accent))";
+        genBtn.style.background="linear-gradient(270deg,var(--h3accent),color-mix(in srgb,var(--h3accent) 40%,#ffffff),#a259ff,var(--h3accent))";
         genBtn.style.backgroundSize="300% 300%";
         genBtn.style.animation="h3-gradient 2.4s ease infinite";
         genBtn.style.color=C.lime;
@@ -8139,13 +8272,13 @@ function persist(){
     if(!_activeNode) return;
     if(!d||!_batchIds.includes(pid)) return;
     if(!out) return;
-    const vids=out.videos||out.gifs||null;
-    if(vids&&Array.isArray(vids)&&vids.length&&_activeShowOutput){
+    const vids=resultMedia(out.videos||out.gifs);
+    if(vids.length&&_activeShowOutput){
       _activeShowOutput(vids[vids.length-1],_activeRunMetaByPrompt.get(pid));
       _activeSetStage?.("Done",97);
     }
-    const imgs=out.images||null;
-    if(imgs&&Array.isArray(imgs)&&imgs.length&&_activeShowOutput){
+    const imgs=resultMedia(out.images);
+    if(imgs.length&&_activeShowOutput){
       const im=imgs[imgs.length-1];
       const animated=!!(out.animated&&out.animated.length);
       _activeShowOutput({filename:im.filename,subfolder:im.subfolder||"",type:im.type||"output",kind:animated?"video":"image"},_activeRunMetaByPrompt.get(pid));

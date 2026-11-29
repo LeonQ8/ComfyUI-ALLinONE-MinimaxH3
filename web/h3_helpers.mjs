@@ -781,6 +781,35 @@ export function spectrumNodeInputs(overrides) {
   };
 }
 
+export function resultMedia(list) {
+  return Array.isArray(list) ? list.filter((it) => it && it.type !== "input") : [];
+}
+
+export function optChipState(on, avail) {
+  if (avail === false) return on ? "missing-on" : "missing";
+  return on ? "on" : "off";
+}
+
+export const SPEC_MEM_CLASH_TIP = "On this ComfyUI version Spectrum and H3 Memory Opt can't run together, so turning one on turns the other off.";
+
+export function specMemClashError(memOn, specOn, conflict) {
+  if (!memOn || !specOn || !conflict) return "";
+  return "H3 Memory Opt and Spectrum can't run together on this ComfyUI version. Turn one of them off.";
+}
+
+export function sageChipTip(reason) {
+  if (reason === "node") return "SageAttention is not available - ComfyUI-KJNodes is not installed. Install it and restart ComfyUI.";
+  if (reason === "core") return "SageAttention is not available - KJNodes needs the comfy-kitchen package and a ComfyUI version with MiniMax H3 support. Update them and restart ComfyUI.";
+  return "SageAttention is not available - ComfyUI-KJNodes is installed but the sageattention 2.x package is missing or too old. Install it and restart ComfyUI.";
+}
+
+export function sageRunError(quality, sageOn, sageAvail, reason) {
+  if (!sageOn || sageAvail !== false) return "";
+  const fix = reason === "node" ? "install ComfyUI-KJNodes and restart ComfyUI." : (reason === "core" ? "update ComfyUI and the comfy-kitchen package, then restart ComfyUI." : "install the sageattention 2.x package and restart ComfyUI.");
+  const head = quality === "high" ? "High Quality needs SageAttention, which is not available here. Pick Balanced or Native, or " : "SageAttn is on, but SageAttention is not available here. Turn the SageAttn chip off, or ";
+  return head + fix;
+}
+
 // --- LoRA picker -----------------------------------------------------------
 // LoRA lists get long and deeply nested (e.g. "MiniMax H3\Speed Loras\Kijai\
 // Ref2v\..."), so the picker splits each label into a name line + folder line,
@@ -989,4 +1018,42 @@ export function loraStackLoad(stacks, name) {
 
 export function knownMode(mode, keys) {
   return Array.isArray(keys) && keys.includes(mode) ? mode : "t2v";
+}
+
+export function outputActState(hasCurrent, galleryCount) {
+  return { item: !!hasCurrent, compare: Number(galleryCount) > 0 };
+}
+
+export function outputGone(cur, items, keyOf) {
+  if (!cur || (cur.type || "output") !== "output" || !Array.isArray(items)) return false;
+  const key = keyOf(cur);
+  return !items.some((it) => keyOf(it) === key);
+}
+
+export const PROMPT_DISCOVER_TIP = "Or click Discover for ready templates.";
+
+export const PROMPT_PLACEHOLDERS = {
+  t2v: "Describe the shot, e.g. A fox trots through fresh snow at dawn, slow tracking shot, soft wind and crunching steps.",
+  i2v: "Describe how the first frame comes alive, e.g. She turns to the window as rain taps the glass.",
+  r2v: "Name references as <Picture 1>, <Video 1>, <Audio 1>, e.g. <Picture 1> dances, copying the moves in <Video 1>.",
+  charsheet: "Describe the character and outfit, e.g. Mara, an elf ranger with silver braids and a hooded leather coat.",
+  audio_drive: "Describe the speaker and setting, e.g. <Picture 1> talks to the camera in a studio, nodding along to <Audio 1>.",
+  keyframes: "Describe the subject once and how it changes, e.g. A paper boat slowly unfolds into a white crane that flies away.",
+  extend: "Describe only what happens next, e.g. The car pulls away and the camera rises above the empty street.",
+  chain: "",
+  mask: "Describe the replacement, e.g. A knight in silver armor from <Picture 1>, making the same moves as the original.",
+  image: {
+    t2i: "Describe style, subject, setting and light, e.g. Cinematic photo of an old fisherman mending nets at dusk.",
+    edit: "Say what changes in @Image1, e.g. Make the jacket red leather and the scene a rainy night, keep the pose.",
+    refmix: "Say what each image brings, e.g. The woman from @Image1 in the outfit from @Image2, painted like @Image3.",
+  },
+};
+
+export function promptPlaceholder(mode, imgSub) {
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const img = PROMPT_PLACEHOLDERS.image;
+  const ex = mode === "image"
+    ? (own(img, imgSub) ? img[imgSub] : img.t2i)
+    : (own(PROMPT_PLACEHOLDERS, mode) ? PROMPT_PLACEHOLDERS[mode] : PROMPT_PLACEHOLDERS.t2v);
+  return ex ? `${ex}\n${PROMPT_DISCOVER_TIP}` : "";
 }
