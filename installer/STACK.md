@@ -2,7 +2,7 @@
 
 What the Windows installer sets up. `update.bat` moves an install to this stack. The exact pins live in `stack.json` and `constraints.txt`; this page lists them in readable form.
 
-Stack version: **2026.12.07**
+Stack version: **2026.12.10**
 
 ## Core
 
@@ -26,7 +26,7 @@ Stack version: **2026.12.07**
 
 | Pack | Version | Commit |
 |------|---------|--------|
-| ComfyUI-ALLinONE-MinimaxH3 | 0.23.0 | `7b11a59` |
+| ComfyUI-ALLinONE-MinimaxH3 | 0.24.0 | `a50e6f3` |
 | ComfyUI-VideoHelperSuite | 1.7.10 | `775ae69` |
 | ComfyUI-SeedVR2_VideoUpscaler | 2.5.24 | `4490bd1` |
 | Nvidia_RTX_Nodes_ComfyUI | 0.2.1 | `168d35e` |
@@ -61,6 +61,6 @@ The code is in this folder and is short enough to read.
 
 ## History
 
-- **2026.12.07**: ComfyUI-H3-Motion-Context-MultiRef is no longer part of the stack, because this node dropped the Extend, Keyframes and Chain modes that needed it. `update.bat` removes the pack from existing installs.
+- **2026.12.10**: this node 0.24.0, with the new H3-Image model for Image mode. ComfyUI-H3-Motion-Context-MultiRef is no longer part of the stack, because this node dropped the Extend, Keyframes and Chain modes that needed it. `update.bat` moves the pack out of existing installs into the backups folder.
 - **2026.11.29**: ComfyUI 0.46 and this node 0.23.0, with updated Spectrum, H3 Optimizations, KJNodes, PlagueKind, VideoHelperSuite and vrgamedevgirl packs. A fresh install no longer stops at the Nvidia RTX nodes.
 - **2026.10.22**: first release. ComfyUI 0.42.1, PyTorch 2.9.1 for CUDA 13.0, 13 node packs.
