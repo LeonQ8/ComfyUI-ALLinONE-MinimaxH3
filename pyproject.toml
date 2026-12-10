@@ -1,7 +1,7 @@
 [project]
 name = "one-node-minimax-h3"
 description = "All-in-one MiniMax H3 generation for ComfyUI: image, T2V, I2V, R2V, character sheets, audio drive, masking and upscaling in a single node."
-version = "0.23.0"
+version = "0.24.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 classifiers = [

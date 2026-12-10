@@ -2,7 +2,7 @@
 
 Newest first.
 
-## 0.24.0 (unreleased)
+## 0.24.0 (2026-12-10)
 
  - Image mode now uses the new **MiniMax H3-Image** model: sharper stills up to 16 MP for text to image, image edit and reference mix. Needs ComfyUI 0.45 or newer and the two H3-Image model files listed in the [requirements](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3/blob/main/requirements/REQUIREMENTS.md).
 
