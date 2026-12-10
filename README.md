@@ -1,6 +1,6 @@
 # ComfyUI ALL-in-ONE MiniMax H3
 
-> **Legacy version.** This branch is the frozen 0.23.0 release, the last one with the Extend, Keyframes and Chain modes. It gets no updates or fixes. For the current node use the [main branch](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3).
+> **Legacy version.** This branch is the frozen 0.23.0 release, the last one with the Extend, Keyframes and Chain modes and the video Character Sheet. It gets no updates or fixes. For the current node use the [main branch](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3).
 
 ![Status: Beta](https://img.shields.io/badge/status-beta-orange)
 ![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
