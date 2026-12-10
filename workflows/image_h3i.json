@@ -1,0 +1,10 @@
+{
+  "1": { "class_type": "UNETLoader", "inputs": { "unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors", "weight_dtype": "default" }, "_meta": { "title": "Load H3-Image Model" } },
+  "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "type": "minimax", "device": "default" }, "_meta": { "title": "Load Text Encoder" } },
+  "3": { "class_type": "VAELoader", "inputs": { "vae_name": "minimax_h3_image_vae_fp16.safetensors" }, "_meta": { "title": "Load H3-Image VAE" } },
+  "4": { "class_type": "MiniMaxH3ImageConditioning", "inputs": { "clip": ["2", 0], "vae": ["3", 0], "prompt": "", "width": 2048, "height": 2048 }, "_meta": { "title": "H3-Image Conditioning" } },
+  "5": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["4", 0] }, "_meta": { "title": "Empty Negative" } },
+  "6": { "class_type": "KSampler", "inputs": { "model": ["1", 0], "seed": 0, "steps": 6, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["4", 1], "denoise": 1.0 }, "_meta": { "title": "Sample" } },
+  "7": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["3", 0] }, "_meta": { "title": "Decode" } },
+  "8": { "class_type": "SaveImage", "inputs": { "images": ["7", 0], "filename_prefix": "one-node-minimax-h3/img" }, "_meta": { "title": "Save Image" } }
+}

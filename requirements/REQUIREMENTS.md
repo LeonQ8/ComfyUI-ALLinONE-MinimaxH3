@@ -13,6 +13,8 @@ Official MiniMax H3 files from [Comfy-Org/MiniMax-H3](https://huggingface.co/Com
 | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | `text_encoders/` |
 | `minimax_h3_video_vae_fp16.safetensors` | `vae/` |
 | `minimax_h3_audio_vae_fp32.safetensors` | `vae/` |
+| [`minimax_h3_image_pruned_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/tree/main/diffusion_models) | `diffusion_models/` (Image mode, H3-Image engine) |
+| [`minimax_h3_image_vae_fp16.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/tree/main/vae) | `vae/` (Image mode, H3-Image engine) |
 | [`sam3.1_multiplex_fp16.safetensors`](https://huggingface.co/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors) | `checkpoints/` (Mask mode) |
 
 ## Custom nodes
@@ -23,13 +25,11 @@ Official MiniMax H3 files from [Comfy-Org/MiniMax-H3](https://huggingface.co/Com
 |------|----------------|
 | T2V / I2V / R2V | ComfyUI core only |
 | Audio Drive | [comfyui-vrgamedevgirl](https://github.com/vrgamegirl19/comfyui-vrgamedevgirl) |
-| Keyframes | [ComfyUI-H3-Motion-Context-MultiRef](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef) |
-| Extend | [ComfyUI-H3-Motion-Context-MultiRef](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef) |
-| Chain | [ComfyUI-H3-Motion-Context-MultiRef](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef) |
 | Mask | [MaskVidExperiments](https://github.com/drozbay/MaskVidExperiments) plus the SAM 3.1 checkpoint above |
 | Upscale (RTX VSR) | [Nvidia_RTX_Nodes_ComfyUI](https://github.com/Comfy-Org/Nvidia_RTX_Nodes_ComfyUI) (NVIDIA RTX GPUs only) |
 | Upscale (SeedVR2) | [ComfyUI-SeedVR2_VideoUpscaler](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) |
-| Image | [ComfyUI-MiniMax-H3-Studio](https://github.com/thaakeno/ComfyUI-MiniMax-H3-Studio) |
+| Image (H3-Image engine) | ComfyUI core only, version 0.45 or newer, plus the two H3-Image files above. The text encoder is the same one the video modes use |
+| Image (H3 Studio engine) | [ComfyUI-MiniMax-H3-Studio](https://github.com/thaakeno/ComfyUI-MiniMax-H3-Studio) |
 
 ### Per quality preset (Settings → Quality)
 
@@ -58,11 +58,13 @@ Each accelerator also has an on/off chip under the Quality dropdown, in two grou
 
 **Live Preview** (the toggle under the video): [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes) plus `taeh3.safetensors` in `ComfyUI/models/vae_approx/` ([Kijai/MiniMax-H3-TAE](https://huggingface.co/Kijai/MiniMax-H3-TAE)). Powered by KJNodes Model Preview Override: the clip plays in the preview box while it samples. A quality dropdown next to the toggle picks Fast, Balanced or Detailed previews, which trade preview smoothness against generation speed. Works in every video mode, not with the Turbo preset or Image mode. Your copy can sit in a subfolder of `vae_approx`, pick it under Settings: Live Preview decoder. Tested on ComfyUI 0.33.
 
-**Image mode prompts**: they follow the H3 Studio shape, a `summary:` line with the goal and a `detailed_description:` with the full scene. Name your references `@Image1`, `@Image2` and give each one a clear job (identity, pose, style, outfit). Edits are a semantic regeneration of the source image, not pixel inpainting, so describe what changes instead of expecting a perfect cutout. The Discover tab ships with Text to image, Image edit and Reference mix templates.
+**Image mode prompts (H3-Image)**: write one long English caption. Name your pictures `<Picture 1>`, `<Picture 2>` and so on, and say what each one brings. In Image Edit the source image is `<Picture 1>`. There is no negative prompt and no CFG, the model runs 6 steps. Pick 1, 2, 4, 8 or 16 megapixels, 4 is the default and 8 and 16 are slow and may run out of memory on a 16 GB card. H3-Image LoRAs work in the LoRA stack, video LoRAs do not.
+
+**Image mode prompts (H3 Studio)**: they follow the H3 Studio shape, a `summary:` line with the goal and a `detailed_description:` with the full scene. Name your references `@Image1`, `@Image2` and give each one a clear job (identity, pose, style, outfit). Edits are a semantic regeneration of the source image, not pixel inpainting, so describe what changes instead of expecting a perfect cutout. The Discover tab ships with Text to image, Image edit and Reference mix templates.
 
 **Mask mode**: add a source video, paint the region on its first frame or enter a text target for SAM 3, then add at least one replacement reference. MaskVidExperiments keeps the tracked crop stable, aligns the mask to H3 latent space, and pastes the generated region back into the source-resolution frames.
 
-**Image mode models**: besides your usual H3 files, H3 Studio's prompt machinery wants two small Qwen3.5 models in `ComfyUI/models/text_encoders/`:
+**Image mode models (H3 Studio engine only)**: besides your usual H3 files, H3 Studio's prompt machinery wants two small Qwen3.5 models in `ComfyUI/models/text_encoders/`:
 
 | Model | Download |
 |-------|----------|
@@ -80,8 +82,7 @@ Each accelerator also has an on/off chip under the Quality dropdown, in two grou
 
 **Turbo LoRA** (for the Turbo preset): download `minimax_h3_turbo_v4_step600_ema.safetensors` from [larryvrh/MiniMax-H3-Turbo-Lora](https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora) into `ComfyUI/models/loras/`.
 
-> **Seeing "Node not found"?** That's a missing pack from the tables above. The two most common:
+> **Seeing "Node not found"?** That's a missing pack from the tables above. The most common:
 > - `Audio Drive` node → install **comfyui-vrgamedevgirl**
-> - Extend / Chain / Keyframes nodes → install **ComfyUI-H3-Motion-Context-MultiRef**
 >
 > Install via ComfyUI-Manager, restart ComfyUI completely, then hard-refresh the browser.

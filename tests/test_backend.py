@@ -1070,13 +1070,6 @@ class TestSetOutputPersistsMediaKey(_NodesTestBase):
         self.assertEqual(items[0]["media_key"], "output|chain|video.mp4")
 
 
-class _FakeWave:
-    ndim = 3
-
-    def __init__(self, n):
-        self.shape = (1, 2, n)
-
-
 class TestMaskVideoPrepare(_NodesTestBase):
     def test_frame_plan_resamples_and_pads_to_h3_grid(self):
         indices, frame_count, source_duration, duration = self.nodes._mask_frame_plan(150, 30, 5, 24)
@@ -1677,58 +1670,76 @@ class TestMaskPreviewProgress(_NodesTestBase):
         self.assertEqual(self.nodes._MASK_PREVIEW_PROGRESS["abc"]["value"], 0)
 
 
-class TestAudioJoinSmooth(_NodesTestBase):
-    def _node(self):
-        return self.nodes.H3AudioJoinSmooth()
+class TestRemovedModes(_NodesTestBase):
+    def test_removed_modes_are_not_valid_modes(self):
+        for mode in ("keyframes", "extend", "chain"):
+            self.assertNotIn(mode, self.nodes._VALID_MODES)
+            self.assertEqual(self.nodes._fallback_mode(mode), "t2v")
 
-    def _img(self, frames):
-        return type("Img", (), {"shape": (frames, 8, 8, 3)})()
+    def test_current_modes_pass_through(self):
+        for mode in self.nodes._VALID_MODES:
+            self.assertEqual(self.nodes._fallback_mode(mode), mode)
 
-    def test_non_dict_audio_passes_through(self):
-        out = self._node().smooth(None, self._img(100), 24.0, self._img(50), 24.0, 0.25)
-        self.assertIsNone(out[0])
+    def test_removed_templates_are_not_allowed(self):
+        for name in ("keyframes.json", "video_extend.json", "chain_section.json"):
+            self.assertNotIn(name, self.nodes._ALLOWED_TEMPLATES)
 
-    def test_audio_without_waveform_passes_through(self):
-        out = self._node().smooth({"sample_rate": 240}, self._img(100), 24.0, self._img(50), 24.0, 0.25)
-        self.assertEqual(out[0], {"sample_rate": 240})
+    def test_fold_moves_removed_mode_presets_to_t2v(self):
+        custom = {
+            "t2v": [{"name": "Own", "prompt": "a"}],
+            "extend": [{"name": "Continue", "prompt": "b"}],
+            "chain": [{"name": "Own", "prompt": "dup"}],
+            "keyframes": [{"name": "Morph", "prompt": "c"}],
+            "i2v": [{"name": "Keep", "prompt": "d"}],
+        }
+        out = self.nodes._fold_removed_presets(custom)
+        self.assertEqual(sorted(out), ["i2v", "t2v"])
+        self.assertEqual([p["name"] for p in out["t2v"]], ["Own", "Morph", "Continue", "Own (Chain)"])
+        self.assertEqual([p["prompt"] for p in out["t2v"]], ["a", "c", "b", "dup"])
+        self.assertEqual(out["i2v"], custom["i2v"])
 
-    def test_empty_continuation_passes_through(self):
-        audio = {"waveform": _FakeWave(1500), "sample_rate": 240}
-        out = self._node().smooth(audio, self._img(100), 24.0, self._img(0), 24.0, 0.25)
-        self.assertIs(out[0], audio)
+    def test_fold_keeps_every_clashing_preset(self):
+        custom = {
+            "t2v": [{"name": "Own", "prompt": "a"}, {"name": "Own (Extend)", "prompt": "x"}],
+            "extend": [{"name": "own", "prompt": "b"}, {"name": "", "prompt": "c"}],
+        }
+        out = self.nodes._fold_removed_presets(custom)
+        self.assertEqual([p["name"] for p in out["t2v"]], ["Own", "Own (Extend)", "own (Extend 2)", "Extend"])
+        self.assertEqual(self.nodes._fold_removed_presets(out), out)
 
-    def test_fade_zero_passes_through(self):
-        audio = {"waveform": _FakeWave(1500), "sample_rate": 240}
-        out = self._node().smooth(audio, self._img(100), 24.0, self._img(50), 24.0, 0.0)
-        self.assertIs(out[0], audio)
+    def test_fold_without_removed_modes_is_unchanged(self):
+        custom = {"t2v": [{"name": "Own", "prompt": "a"}]}
+        self.assertEqual(self.nodes._fold_removed_presets(custom), custom)
 
-    @unittest.skipUnless(_HAS_TORCH, "torch not available")
-    def test_crossfade_blends_join_and_preserves_length(self):
-        sr = 240
-        src, cont = 100, 50
-        total = int(round((src + cont) / 24.0 * sr))
-        join = int(round(src / 24.0 * sr))
-        xf = int(round(0.1 * sr))  # 24 samples
-        wave = torch.full((1, 2, total), 1.0)
-        wave[..., join:] = 2.0
-        audio = {"waveform": wave, "sample_rate": sr}
-        out = self._node().smooth(audio, self._img(src), 24.0, self._img(cont), 24.0, 0.1)
-        result = out[0]["waveform"]
-        self.assertEqual(result.shape[-1], total, "length must stay AV-synced")
-        self.assertAlmostEqual(float(result[0, 0, join - xf - 10]), 1.0, places=4)
-        self.assertAlmostEqual(float(result[0, 0, total - 100]), 2.0, places=4)
-        mid = result[0, 0, join - xf + xf // 2].item()
-        self.assertTrue(1.0 < mid < 2.0, f"join should be blended, got {mid}")
+    def test_fold_rejects_non_dict(self):
+        self.assertEqual(self.nodes._fold_removed_presets(None), {})
+        self.assertEqual(self.nodes._fold_removed_presets([]), {})
 
-    @unittest.skipUnless(_HAS_TORCH, "torch not available")
-    def test_source_fps_normalization_moves_join(self):
-        sr = 240
-        src, cont = 100, 50
-        total = int(round((int(round(100 * 24.0 / 30.0)) + cont) / 24.0 * sr))
-        wave = torch.zeros((1, 2, total))
-        audio = {"waveform": wave, "sample_rate": sr}
-        out = self._node().smooth(audio, self._img(src), 30.0, self._img(cont), 24.0, 0.1)
-        self.assertEqual(out[0]["waveform"].shape[-1], total)
+    def test_load_config_shows_old_presets_under_t2v(self):
+        user = self.user_dir()
+        (user / "config.json").write_text(
+            json.dumps({"custom_presets": {"extend": [{"name": "Continue", "prompt": "b"}]}}), encoding="utf-8"
+        )
+        cfg = self.nodes._load_config()
+        self.assertNotIn("extend", cfg["custom_presets"])
+        self.assertEqual(cfg["custom_presets"]["t2v"][0]["name"], "Continue")
+
+    def test_deleting_an_old_preset_removes_it_for_good(self):
+        user = self.user_dir()
+        (user / "config.json").write_text(
+            json.dumps({"custom_presets": {"extend": [{"name": "Continue", "prompt": "b"}]}}), encoding="utf-8"
+        )
+        resp = _run(self.nodes.delete_preset(_FakeRequest({"mode": "extend", "name": "Continue"})))
+        self.assertTrue(resp.kwargs["data"]["ok"])
+        self.assertEqual(self.nodes._load_config()["custom_presets"].get("t2v", []), [])
+        self.assertNotIn("extend", self.nodes._load_user_config()["custom_presets"])
+
+    def test_saving_a_preset_under_a_removed_mode_lands_in_t2v(self):
+        resp = _run(self.nodes.save_preset(_FakeRequest({"mode": "chain", "name": "Kept", "prompt": "text"})))
+        self.assertTrue(resp.kwargs["data"]["ok"])
+        presets = self.nodes._load_config()["custom_presets"]
+        self.assertEqual([p["name"] for p in presets["t2v"]], ["Kept"])
+        self.assertNotIn("chain", presets)
 
 
 class TestSmartMask(_NodesTestBase):
@@ -2349,9 +2360,39 @@ class TestModesAndTemplates(_NodesTestBase):
     def test_valid_modes_include_charsheet(self):
         self.assertIn("charsheet", self.nodes._VALID_MODES)
 
-    def test_allowed_templates_include_charsheet(self):
-        self.assertIn("charsheet.json", self.nodes._ALLOWED_TEMPLATES)
-        self.assertIn("charsheet4.json", self.nodes._ALLOWED_TEMPLATES)
+    def test_allowed_templates_drop_the_video_charsheet(self):
+        self.assertNotIn("charsheet.json", self.nodes._ALLOWED_TEMPLATES)
+        self.assertNotIn("charsheet4.json", self.nodes._ALLOWED_TEMPLATES)
+        self.assertFalse((Path(self.nodes.__file__).parent / "workflows" / "charsheet.json").exists())
+        self.assertFalse((Path(self.nodes.__file__).parent / "workflows" / "charsheet4.json").exists())
+
+    def test_builtin_config_moves_the_sheet_presets(self):
+        cfg = json.loads((Path(self.nodes.__file__).parent / "config.json").read_text(encoding="utf-8"))
+        templates = cfg["prompt_templates"]
+        self.assertNotIn("charsheet", templates)
+        sheet = [p for p in templates["image_h3i"]["presets"] if p["name"] == "Character sheet"]
+        self.assertEqual(len(sheet), 1)
+        self.assertNotIn("<Picture", sheet[0]["prompt"])
+        turn = [p for p in templates["r2v"]["presets"] if p["name"] == "360 turnaround"]
+        self.assertEqual(len(turn), 1)
+        self.assertIn("360 degrees", turn[0]["prompt"])
+        self.assertIn("5 s", turn[0]["note"])
+
+    def test_allowed_templates_include_both_image_engines(self):
+        self.assertIn("image.json", self.nodes._ALLOWED_TEMPLATES)
+        self.assertIn("image_h3i.json", self.nodes._ALLOWED_TEMPLATES)
+
+    def test_h3_image_template_is_served_and_uses_the_native_node(self):
+        template = os.path.join(self.nodes.NODE_DIR, "workflows", "image_h3i.json")
+        with open(template, "r", encoding="utf-8-sig") as f:
+            graph = json.load(f)
+        classes = {n["class_type"] for n in graph.values()}
+        self.assertIn("MiniMaxH3ImageConditioning", classes)
+        self.assertIn("ConditioningZeroOut", classes)
+        self.assertFalse(any(c.startswith("H3Studio") for c in classes))
+        sampler = next(n for n in graph.values() if n["class_type"] == "KSampler")
+        self.assertEqual(sampler["inputs"]["steps"], 6)
+        self.assertEqual(sampler["inputs"]["cfg"], 1.0)
 
 
 class TestLoraTxt(_NodesTestBase):

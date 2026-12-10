@@ -135,7 +135,7 @@ export function maskTrackingPlan(hasPaintedMask, textTarget) {
 // Resolve which source slot drives the canvas fit for a mode.
 //
 // `cfg` is the per-mode object saved as state.fitCfg[mode]:
-//   { key: "first"|"last"|"ref:0"|"video:0"|"kf:0"|"src"|null,
+//   { key: "first"|"last"|"ref:0"|"video:0"|null,
 //     mode: "fit"|"custom"|"normal", custom: {width,height}|null }
 // `slots` is the ordered list of available sources for that mode:
 //   [{ key, label, size: {width,height} }, ...]
@@ -156,29 +156,6 @@ export function resolveFitPrimary(cfg, slots) {
     return { key, label: slot.label, mode: "normal", size: slot.size };
   }
   return { key, label: slot.label, mode: "fit", size: slot.size };
-}
-
-// Plan the target latent length and AV context window for Extend mode.
-//
-// Extend output is [source video] + [new content]. The new content is the
-// generated latent minus the preserved AV context prefix, so the generation
-// target must be context + requested extension. Both the target and the
-// context have to stay on H3's 17-frame grid (5 + 17k), and the context must
-// also land on a shared 24fps/40Hz video+audio boundary (39/90/141/192/...)
-// or the fork's context node snaps it to a smaller boundary and the extension
-// silently grows beyond the requested duration.
-//
-// Returns { contextLength, targetLength, newFrames } where newFrames is the
-// closest achievable continuation to duration * fps (within one 17-frame
-// block) and contextLength is the smallest AV-boundary window, which also
-// keeps the lossy decode/re-encode round trip of the source tail as short as
-// possible.
-export function planExtend(duration, fps = 24, { maxTarget = 736 } = {}) {
-  const wantNew = Math.max(1, Math.round(Number(duration) * fps));
-  const maxBlocks = Math.max(1, Math.floor((maxTarget - 39) / 17));
-  const blocks = Math.max(1, Math.min(Math.round(wantNew / 17) || 1, maxBlocks));
-  const newFrames = blocks * 17;
-  return { contextLength: 39, targetLength: 39 + newFrames, newFrames };
 }
 
 // Compact display name for an image sampling profile key so the recipe line
@@ -670,20 +647,6 @@ export function makeCompareSlots(count) {
   }));
 }
 
-// Character Sheet panel timing.
-//
-// The sheet is one locked 5 s / 124-frame H3 generation (5 + 17 * 7) where the
-// camera orbits a frozen character. Frames are pulled out of the video at fixed
-// indices and stitched into a grid, so every index must stay inside the 124
-// frame window. 6 panels is the full 360 orbit plus two face beats; 4 panels is
-// the cheaper 180 orbit plus one face beat for lower-VRAM machines.
-export const CHARSHEET_LENGTH = 124;
-
-export function charsheetPanelIndices(panels) {
-  if (Number(panels) === 4) return [2, 24, 45, 68];
-  return [2, 21, 42, 63, 84, 113];
-}
-
 // Prompt socket adoption. The optional prompt forceInput socket cannot feed the
 // panel in the same queue pass, so the browser adopts text reported by upstream
 // nodes after they run. Mirrored in web/one_node_minimax_h3.js (kept in sync).
@@ -727,10 +690,9 @@ export function promptLinkAncestors(links, socketLinkId) {
 
 // Per-mode sampler/scheduler defaults. Every mode owns its own sampler and
 // scheduler: a mode without a stored choice falls back to the documented H3
-// pipeline (res_multistep/simple), except Character Sheet which uses euler /
-// linear_quadratic. Mirrored in web/one_node_minimax_h3.js (kept in sync).
+// pipeline (res_multistep/simple). Mirrored in web/one_node_minimax_h3.js (kept in sync).
 export function modeSamplerScheduler(mode, stored) {
-  const def = mode === "charsheet" ? ["euler", "linear_quadratic"] : ["res_multistep", "simple"];
+  const def = ["res_multistep", "simple"];
   return [
     stored && stored.samplerName !== undefined ? stored.samplerName : def[0],
     stored && stored.schedulerName !== undefined ? stored.schedulerName : def[1],
@@ -1020,6 +982,58 @@ export function knownMode(mode, keys) {
   return Array.isArray(keys) && keys.includes(mode) ? mode : "t2v";
 }
 
+export const REMOVED_MODES = ["extend", "keyframes", "chain"];
+
+export function fallbackMode(mode) {
+  return REMOVED_MODES.includes(mode) ? "t2v" : mode;
+}
+
+export const SHEET_RESET_KEYS = ["steps", "quality", "optSol", "optSage", "optKitchen", "optSla", "optH3Memory", "optSpectrum", "samplerName", "schedulerName", "resolution", "duration", "loras"];
+
+export function dropSheetEntries(src) {
+  const out = { ...src };
+  ["modeSettings", "fitCfg"].forEach((k) => {
+    if (!out[k] || typeof out[k] !== "object" || Array.isArray(out[k])) return;
+    out[k] = Object.fromEntries(Object.entries(out[k]).filter(([m]) => m !== "charsheet"));
+  });
+  return out;
+}
+
+export function sheetStateToImage(src) {
+  const clean = dropSheetEntries(src);
+  const image = src.modeSettings && src.modeSettings.image && typeof src.modeSettings.image === "object" ? src.modeSettings.image : {};
+  const refs = (Array.isArray(src.refImages) ? src.refImages : []).filter(Boolean).slice(0, 9);
+  const sizes = {
+    ...(src.refImageSizes && typeof src.refImageSizes === "object" && !Array.isArray(src.refImageSizes) ? src.refImageSizes : {}),
+    ...(src.imgRefsSize && typeof src.imgRefsSize === "object" && !Array.isArray(src.imgRefsSize) ? src.imgRefsSize : {}),
+  };
+  const modeSettings = clean.modeSettings && typeof clean.modeSettings === "object" && !Array.isArray(clean.modeSettings) ? clean.modeSettings : {};
+  const prompt = typeof src.prompt === "string" ? src.prompt : "";
+  const out = { ...clean, modeSettings: { ...modeSettings, image: { ...image, prompt } }, mode: "image", imgSub: "sheet", sheetRefs: refs, sheetStyle: src.chsStyle === "real" ? "real" : "ref", imgRefsSize: sizes, refImages: [], refImageSizes: {}, refVideos: [], refAudios: [] };
+  SHEET_RESET_KEYS.forEach((k) => {
+    if (image[k] !== undefined) out[k] = image[k];
+    else delete out[k];
+  });
+  return out;
+}
+
+export function migrateSavedState(state) {
+  const src = state && typeof state === "object" && !Array.isArray(state) ? state : {};
+  if (src.mode === "charsheet") return sheetStateToImage(src);
+  if (!REMOVED_MODES.includes(src.mode)) return dropSheetEntries(src);
+  let prompt = typeof src.prompt === "string" ? src.prompt : "";
+  if (!prompt.trim() && src.mode === "chain" && Array.isArray(src.chainClips)) {
+    const first = src.chainClips.find((c) => c && typeof c.prompt === "string" && c.prompt.trim());
+    if (first) prompt = first.prompt;
+  }
+  const out = { ...dropSheetEntries(src), mode: "t2v", prompt };
+  ["modeSettings", "fitCfg"].forEach((k) => {
+    if (!out[k] || typeof out[k] !== "object" || Array.isArray(out[k])) return;
+    out[k] = Object.fromEntries(Object.entries(out[k]).filter(([m]) => !REMOVED_MODES.includes(m)));
+  });
+  return out;
+}
+
 export function outputActState(hasCurrent, galleryCount) {
   return { item: !!hasCurrent, compare: Number(galleryCount) > 0 };
 }
@@ -1036,24 +1050,238 @@ export const PROMPT_PLACEHOLDERS = {
   t2v: "Describe the shot, e.g. A fox trots through fresh snow at dawn, slow tracking shot, soft wind and crunching steps.",
   i2v: "Describe how the first frame comes alive, e.g. She turns to the window as rain taps the glass.",
   r2v: "Name references as <Picture 1>, <Video 1>, <Audio 1>, e.g. <Picture 1> dances, copying the moves in <Video 1>.",
-  charsheet: "Describe the character and outfit, e.g. Mara, an elf ranger with silver braids and a hooded leather coat.",
   audio_drive: "Describe the speaker and setting, e.g. <Picture 1> talks to the camera in a studio, nodding along to <Audio 1>.",
-  keyframes: "Describe the subject once and how it changes, e.g. A paper boat slowly unfolds into a white crane that flies away.",
-  extend: "Describe only what happens next, e.g. The car pulls away and the camera rises above the empty street.",
-  chain: "",
   mask: "Describe the replacement, e.g. A knight in silver armor from <Picture 1>, making the same moves as the original.",
   image: {
     t2i: "Describe style, subject, setting and light, e.g. Cinematic photo of an old fisherman mending nets at dusk.",
     edit: "Say what changes in @Image1, e.g. Make the jacket red leather and the scene a rainy night, keep the pose.",
     refmix: "Say what each image brings, e.g. The woman from @Image1 in the outfit from @Image2, painted like @Image3.",
   },
+  imageH3i: {
+    t2i: "Describe the picture as one long English caption, e.g. A cinematic photo of an old fisherman mending nets at dusk, warm light on his hands, wooden boats behind him.",
+    edit: "Say what changes in <Picture 1>, e.g. Replace the jacket in <Picture 1> with a red leather one, keep the pose and the face.",
+    refmix: "Name each image as <Picture 1>, <Picture 2>, e.g. The woman from <Picture 1> in the outfit from <Picture 2>, painted like <Picture 3>.",
+    sheet: "Describe the character and outfit, e.g. Mara, an elf ranger with silver braids and a hooded leather coat.",
+  },
 };
 
-export function promptPlaceholder(mode, imgSub) {
+export function promptPlaceholder(mode, imgSub, engine) {
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-  const img = PROMPT_PLACEHOLDERS.image;
+  const img = engine === "h3i" ? PROMPT_PLACEHOLDERS.imageH3i : PROMPT_PLACEHOLDERS.image;
   const ex = mode === "image"
     ? (own(img, imgSub) ? img[imgSub] : img.t2i)
     : (own(PROMPT_PLACEHOLDERS, mode) ? PROMPT_PLACEHOLDERS[mode] : PROMPT_PLACEHOLDERS.t2v);
   return ex ? `${ex}\n${PROMPT_DISCOVER_TIP}` : "";
+}
+
+export const H3I_MPS = [1, 2, 4, 8, 16];
+export const H3I_DEFAULT_MP = 4;
+
+export function h3ImageMP(value) {
+  const n = Number(value);
+  return H3I_MPS.includes(n) ? n : H3I_DEFAULT_MP;
+}
+
+export function h3ImageCanvas(ratio, megapixels) {
+  const r = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  const total = h3ImageMP(megapixels) * 1048576;
+  const snap = (v) => Math.min(16384, Math.max(32, Math.round(v / 32) * 32));
+  return { width: snap(Math.sqrt(total * r)), height: snap(Math.sqrt(total / r)) };
+}
+
+function h3ImageBase(name) {
+  return String(name || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
+}
+
+export function isH3ImageFile(name) {
+  return h3ImageBase(name).includes("minimax_h3_image");
+}
+
+export function h3ImageUnetItems(list) {
+  return (Array.isArray(list) ? list : []).filter((n) => {
+    const b = h3ImageBase(n);
+    return b.includes("minimax_h3_image") && !b.includes("vae");
+  });
+}
+
+export function h3ImageVaeItems(list) {
+  return (Array.isArray(list) ? list : []).filter((n) => {
+    const b = h3ImageBase(n);
+    return b.includes("minimax_h3_image") && b.includes("vae");
+  });
+}
+
+export function h3VideoModels(list) {
+  return (Array.isArray(list) ? list : []).filter((n) => !isH3ImageFile(n));
+}
+
+export function h3PickModel(list, needle) {
+  const pool = h3VideoModels(list);
+  const norm = (s) => (s || "").toLowerCase();
+  const exact = pool.find((m) => norm(m).includes(norm(needle)));
+  if (exact) return exact;
+  const heur = pool.find((m) => norm(m).includes("h3") || norm(m).includes("minimax"));
+  return heur || pool[0] || "";
+}
+
+export function h3ImageModels(diffusion, vaes, chosenUnet, chosenVae) {
+  const pick = (hits, chosen, prefer) => {
+    if (hits.includes(chosen)) return chosen;
+    for (const key of prefer) {
+      const found = hits.find((n) => h3ImageBase(n).includes(key));
+      if (found) return found;
+    }
+    return hits[0] || "";
+  };
+  return {
+    unet: pick(h3ImageUnetItems(diffusion), chosenUnet, ["int8_convrot", "w4a8"]),
+    vae: pick(h3ImageVaeItems(vaes), chosenVae, ["fp16"]),
+  };
+}
+
+export function h3ImageProbe(prev, answer) {
+  const was = prev && typeof prev === "object" ? prev : {};
+  if (!answer || answer.ok !== true) return { found: was.done === true && was.found === true, done: was.done === true, failed: true };
+  const body = answer.body;
+  return { found: !!(body && typeof body === "object" && body.MiniMaxH3ImageConditioning), done: true, failed: false };
+}
+
+export function h3ImageEngine({ hasNode, probeFailed, diffusion, vaes, unet, vae }) {
+  const m = h3ImageModels(diffusion, vaes, unet, vae);
+  if (!hasNode) return { available: false, reason: probeFailed ? "probe" : "node", unet: m.unet, vae: m.vae };
+  if (!m.unet || !m.vae) return { available: false, reason: "files", unet: m.unet, vae: m.vae };
+  return { available: true, reason: "", unet: m.unet, vae: m.vae };
+}
+
+export function resolveImageEngine(pref, avail) {
+  return pref !== "studio" && avail && avail.available ? "h3i" : "studio";
+}
+
+export function h3ImageEnginePref(current, choice, avail) {
+  const cur = ["h3i", "studio"].includes(current) ? current : "auto";
+  if (!avail || !avail.available) return cur;
+  return choice === "h3i" || choice === "studio" ? choice : cur;
+}
+
+export function h3ImageNote(avail) {
+  if (!avail || avail.available) return "";
+  if (avail.reason === "probe") return "Could not ask ComfyUI whether H3-Image is available. It will try again when you open Image mode or press Refresh models in Settings.";
+  if (avail.reason === "node") return "H3-Image needs ComfyUI 0.45 or newer. Update ComfyUI to see it here.";
+  return "H3-Image files not found. Put minimax_h3_image_pruned_int8_convrot in diffusion_models and minimax_h3_image_vae_fp16 in vae, then press Refresh models in Settings. Links are in the README.";
+}
+
+export function h3ImageSizeLabel(width, height) {
+  return width > 0 && height > 0 ? width + "x" + height : "source size";
+}
+
+export function h3ImageStackKey(mode, engine) {
+  return mode === "image" && engine === "h3i" ? "h3i" : "main";
+}
+
+export function h3LoraList(list) {
+  return (Array.isArray(list) ? list : []).filter((l) => l && typeof l === "object" && l.name).map((l) => ({ ...l }));
+}
+
+export function h3LoraRows(list) {
+  return h3LoraList(list).concat([{ name: "", strength: 1, enabled: false }]);
+}
+
+export function h3ImageLoraStore(key, current, saved) {
+  const s = saved || {};
+  if (key === "h3i") return { mode: h3LoraList(s.mode), h3i: h3LoraList(current) };
+  return { mode: h3LoraList(current), h3i: h3LoraList(s.h3i) };
+}
+
+export function h3ImageLoraLoad(key, saved) {
+  const s = saved || {};
+  return h3LoraRows(key === "h3i" ? s.h3i : s.mode);
+}
+
+export function h3ImageSaved(saved, aspectKeys) {
+  const s = saved && typeof saved === "object" ? saved : {};
+  const keys = Array.isArray(aspectKeys) ? aspectKeys : [];
+  return {
+    imgEngine: ["h3i", "studio"].includes(s.imgEngine) ? s.imgEngine : "auto",
+    imgH3MP: h3ImageMP(s.imgH3MP),
+    imgH3Aspect: typeof s.imgH3Aspect === "string" && keys.includes(s.imgH3Aspect) ? s.imgH3Aspect : "1:1",
+    imgH3Loras: h3LoraList(s.imgH3Loras),
+    sheetStyle: s.sheetStyle === "real" || (s.sheetStyle === undefined && s.chsStyle === "real") ? "real" : "ref",
+  };
+}
+
+export const H3I_SHEET_RATIO = 1.5;
+
+export function h3ImageSubAvailable(sub, engine) {
+  return sub !== "sheet" || engine === "h3i";
+}
+
+export function h3ImageSheetNote(avail, pref) {
+  if (!avail || !avail.available) return h3ImageNote(avail);
+  return pref === "studio" ? "Character sheet needs the H3-Image engine. Pick H3-Image under Engine to use it." : "";
+}
+
+export function h3ImageSheetPrompt(text, count, style) {
+  const n = Math.min(9, Math.max(1, Math.round(Number(count)) || 1));
+  const labels = Array.from({ length: n }, (_, i) => "<Picture " + (i + 1) + ">");
+  const who = n === 1 ? labels[0] + " shows" : labels.slice(0, -1).join(", ") + " and " + labels[n - 1] + (n === 2 ? " both show" : " all show");
+  const desc = String(text || "").trim().replace(/@Image(\d+)/gi, "<Picture $1>");
+  const lead = desc ? ": " + desc + (/[.!?]$/.test(desc) ? "" : ".") : ".";
+  const look = style === "real"
+    ? "Fully photorealistic studio photographs, unretouched, natural skin texture and natural fabric detail."
+    : "Draw every panel in exactly the same visual style as <Picture 1>: the same medium, line work, shading and colours.";
+  return "A professional character turnaround reference sheet. " + who + " one and the same character" + lead + " "
+    + "Keep the exact face, hairstyle, hair colour, outfit, accessories, colours, materials and proportions from the " + (n === 1 ? "picture" : "pictures") + ". Nothing is redesigned, simplified, added or left out. " + look + "\n\n"
+    + "The sheet is one landscape image on a seamless plain light grey background with soft even lighting, no cast shadows, no panel borders, no text, no labels, no logos and no watermarks. "
+    + "The character is identical in every panel and keeps the same relaxed A-pose, a calm neutral expression and the same eye line.\n\n"
+    + "LAYOUT: the sheet is divided into a wide left block and a narrow right column. "
+    + "LEFT BLOCK, three quarters of the sheet width and its full height: four full-body views side by side, equally spaced, at exactly the same scale and the same height, each showing the whole figure from head to boots with plain background above the head and below the boots, centred in its own quarter of the block. "
+    + "Only the viewing angle changes. Panel 1 is the FRONT view, facing the camera straight on. Panel 2 is the THREE-QUARTER view, turned 45 degrees. "
+    + "Panel 3 is the SIDE view, a strict profile at exactly 90 degrees: the camera sees only one side of the character, the far arm and far leg are hidden behind the near ones and the face is seen edge-on in silhouette. "
+    + "This panel must clearly differ from panel 2 and must not be a second three-quarter view. "
+    + "Panel 4 is the BACK view, seen from directly behind, showing the back of the hair, the back of the clothes and the back of the accessories.\n\n"
+    + "RIGHT COLUMN, one quarter of the sheet width: two head-and-shoulders portraits stacked one above the other, each centred in its own half of the column. "
+    + "Each portrait is a smaller, complete head-and-shoulders portrait that fills only about two thirds of the height of its half of the column: plain background above the hair and plain background below the shoulders, the shoulders end well above the bottom of the half, and the lower portrait leaves a clear band of plain background above the bottom edge of the sheet. Nothing is cropped by the edge of the sheet. "
+    + "The upper portrait is front-on with the face square to the camera, the lower portrait is a three-quarter view of the head turned 45 degrees. "
+    + "The two portraits are different from each other and each appears only once.";
+}
+
+export function h3ImagePrompt(text) {
+  return String(text || "").replace(/@Image(\d+)/gi, "<Picture $1>");
+}
+
+export function h3ImagePatch(tpl, o) {
+  const wf = JSON.parse(JSON.stringify(tpl));
+  const sheet = o.sub === "sheet";
+  const refs = o.sub === "t2i" ? [] : (o.refs || []).filter(Boolean).slice(0, o.sub === "edit" ? 1 : 9);
+  wf["1"].inputs.unet_name = o.unet;
+  wf["2"].inputs.clip_name = o.clip;
+  wf["3"].inputs.vae_name = o.vae;
+  wf["6"].inputs.seed = o.seed;
+  const cond = wf["4"].inputs;
+  cond.prompt = sheet ? h3ImageSheetPrompt(o.prompt, refs.length, o.style) : h3ImagePrompt(o.prompt);
+  const canvas = h3ImageCanvas(sheet ? H3I_SHEET_RATIO : o.ratio, o.mp);
+  if (o.sub === "edit" && refs.length) {
+    wf["200"] = { class_type: "LoadImage", inputs: { image: refs[0] }, _meta: { title: "Source Image" } };
+    wf["201"] = { class_type: "ImageScaleToTotalPixels", inputs: { image: ["200", 0], upscale_method: "lanczos", megapixels: h3ImageMP(o.mp), resolution_steps: 32 }, _meta: { title: "Scale Source" } };
+    wf["202"] = { class_type: "GetImageSize", inputs: { image: ["201", 0] }, _meta: { title: "Source Size" } };
+    cond.width = ["202", 0];
+    cond.height = ["202", 1];
+    cond["images.image_1"] = ["201", 0];
+  } else {
+    cond.width = canvas.width;
+    cond.height = canvas.height;
+    refs.forEach((name, i) => {
+      const id = String(200 + i);
+      wf[id] = { class_type: "LoadImage", inputs: { image: name }, _meta: { title: "Picture " + (i + 1) } };
+      cond["images.image_" + (i + 1)] = [id, 0];
+    });
+  }
+  let model = ["1", 0];
+  (o.loras || []).filter((l) => l && l.name && l.enabled !== false).forEach((l, i) => {
+    const id = String(100 + i);
+    wf[id] = { class_type: "LoraLoaderModelOnly", inputs: { model, lora_name: l.name, strength_model: l.strength }, _meta: { title: "LoRA" } };
+    model = [id, 0];
+  });
+  wf["6"].inputs.model = model;
+  return { wf, width: canvas.width, height: canvas.height };
 }

@@ -2,7 +2,6 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { h3TextEncoderItems } from "./h3_model_features.js";
 import { createOutputControls, normalizeOutputSettings, outputFrameLabel, patchOutputVideo } from "./h3_output_features.js";
-import { attachOutputContextMenu } from "./h3_output_context.js";
 import { createLoraPicker, showLoraInfo } from "./h3_lora_picker.js";
 import { createLoraStacks } from "./h3_lora_stacks.js";
 
@@ -46,17 +45,62 @@ const MODES = [
   { key:"t2v",         label:"T2V" },
   { key:"i2v",         label:"I2V" },
   { key:"r2v",         label:"R2V" },
-  { key:"charsheet",   label:"Char Sheet" },
   { key:"audio_drive", label:"Audio Drive" },
-  { key:"keyframes",   label:"Keyframes" },
-  { key:"extend",      label:"Extend" },
-  { key:"chain",       label:"Chain" },
   { key:"mask",        label:"Mask" },
   { key:"image",       label:"Image" },
 ];
 
 function knownMode(mode,keys){
   return Array.isArray(keys)&&keys.includes(mode)?mode:"t2v";
+}
+
+const REMOVED_MODES=["extend","keyframes","chain"];
+
+function fallbackMode(mode){
+  return REMOVED_MODES.includes(mode)?"t2v":mode;
+}
+
+const SHEET_RESET_KEYS=["steps","quality","optSol","optSage","optKitchen","optSla","optH3Memory","optSpectrum","samplerName","schedulerName","resolution","duration","loras"];
+
+function dropSheetEntries(src){
+  const out={...src};
+  ["modeSettings","fitCfg"].forEach(k=>{
+    if(!out[k]||typeof out[k]!=="object"||Array.isArray(out[k])) return;
+    out[k]=Object.fromEntries(Object.entries(out[k]).filter(([m])=>m!=="charsheet"));
+  });
+  return out;
+}
+
+function sheetStateToImage(src){
+  const clean=dropSheetEntries(src);
+  const image=(src.modeSettings&&src.modeSettings.image&&typeof src.modeSettings.image==="object")?src.modeSettings.image:{};
+  const refs=(Array.isArray(src.refImages)?src.refImages:[]).filter(Boolean).slice(0,9);
+  const sizes={...(src.refImageSizes&&typeof src.refImageSizes==="object"&&!Array.isArray(src.refImageSizes)?src.refImageSizes:{}),...(src.imgRefsSize&&typeof src.imgRefsSize==="object"&&!Array.isArray(src.imgRefsSize)?src.imgRefsSize:{})};
+  const modeSettings=(clean.modeSettings&&typeof clean.modeSettings==="object"&&!Array.isArray(clean.modeSettings))?clean.modeSettings:{};
+  const prompt=typeof src.prompt==="string"?src.prompt:"";
+  const out={...clean,modeSettings:{...modeSettings,image:{...image,prompt}},mode:"image",imgSub:"sheet",sheetRefs:refs,sheetStyle:src.chsStyle==="real"?"real":"ref",imgRefsSize:sizes,refImages:[],refImageSizes:{},refVideos:[],refAudios:[]};
+  SHEET_RESET_KEYS.forEach(k=>{
+    if(image[k]!==undefined) out[k]=image[k];
+    else delete out[k];
+  });
+  return out;
+}
+
+function migrateSavedState(state){
+  const src=state&&typeof state==="object"&&!Array.isArray(state)?state:{};
+  if(src.mode==="charsheet") return sheetStateToImage(src);
+  if(!REMOVED_MODES.includes(src.mode)) return dropSheetEntries(src);
+  let prompt=typeof src.prompt==="string"?src.prompt:"";
+  if(!prompt.trim()&&src.mode==="chain"&&Array.isArray(src.chainClips)){
+    const first=src.chainClips.find(c=>c&&typeof c.prompt==="string"&&c.prompt.trim());
+    if(first) prompt=first.prompt;
+  }
+  const out={...dropSheetEntries(src),mode:"t2v",prompt};
+  ["modeSettings","fitCfg"].forEach(k=>{
+    if(!out[k]||typeof out[k]!=="object"||Array.isArray(out[k])) return;
+    out[k]=Object.fromEntries(Object.entries(out[k]).filter(([m])=>!REMOVED_MODES.includes(m)));
+  });
+  return out;
 }
 
 function outputActState(hasCurrent,galleryCount){
@@ -69,30 +113,234 @@ function outputGone(cur,items,keyOf){
   return !items.some(it=>keyOf(it)===key);
 }
 
+const H3I_MPS = [1, 2, 4, 8, 16];
+const H3I_DEFAULT_MP = 4;
+
+function h3ImageMP(value) {
+  const n = Number(value);
+  return H3I_MPS.includes(n) ? n : H3I_DEFAULT_MP;
+}
+
+function h3ImageCanvas(ratio, megapixels) {
+  const r = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  const total = h3ImageMP(megapixels) * 1048576;
+  const snap = (v) => Math.min(16384, Math.max(32, Math.round(v / 32) * 32));
+  return { width: snap(Math.sqrt(total * r)), height: snap(Math.sqrt(total / r)) };
+}
+
+function h3ImageBase(name) {
+  return String(name || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
+}
+
+function isH3ImageFile(name) {
+  return h3ImageBase(name).includes("minimax_h3_image");
+}
+
+function h3ImageUnetItems(list) {
+  return (Array.isArray(list) ? list : []).filter((n) => {
+    const b = h3ImageBase(n);
+    return b.includes("minimax_h3_image") && !b.includes("vae");
+  });
+}
+
+function h3ImageVaeItems(list) {
+  return (Array.isArray(list) ? list : []).filter((n) => {
+    const b = h3ImageBase(n);
+    return b.includes("minimax_h3_image") && b.includes("vae");
+  });
+}
+
+function h3VideoModels(list) {
+  return (Array.isArray(list) ? list : []).filter((n) => !isH3ImageFile(n));
+}
+
+function h3PickModel(list, needle) {
+  const pool = h3VideoModels(list);
+  const norm = (s) => (s || "").toLowerCase();
+  const exact = pool.find((m) => norm(m).includes(norm(needle)));
+  if (exact) return exact;
+  const heur = pool.find((m) => norm(m).includes("h3") || norm(m).includes("minimax"));
+  return heur || pool[0] || "";
+}
+
+function h3ImageModels(diffusion, vaes, chosenUnet, chosenVae) {
+  const pick = (hits, chosen, prefer) => {
+    if (hits.includes(chosen)) return chosen;
+    for (const key of prefer) {
+      const found = hits.find((n) => h3ImageBase(n).includes(key));
+      if (found) return found;
+    }
+    return hits[0] || "";
+  };
+  return {
+    unet: pick(h3ImageUnetItems(diffusion), chosenUnet, ["int8_convrot", "w4a8"]),
+    vae: pick(h3ImageVaeItems(vaes), chosenVae, ["fp16"]),
+  };
+}
+
+function h3ImageProbe(prev, answer) {
+  const was = prev && typeof prev === "object" ? prev : {};
+  if (!answer || answer.ok !== true) return { found: was.done === true && was.found === true, done: was.done === true, failed: true };
+  const body = answer.body;
+  return { found: !!(body && typeof body === "object" && body.MiniMaxH3ImageConditioning), done: true, failed: false };
+}
+
+function h3ImageEngine({ hasNode, probeFailed, diffusion, vaes, unet, vae }) {
+  const m = h3ImageModels(diffusion, vaes, unet, vae);
+  if (!hasNode) return { available: false, reason: probeFailed ? "probe" : "node", unet: m.unet, vae: m.vae };
+  if (!m.unet || !m.vae) return { available: false, reason: "files", unet: m.unet, vae: m.vae };
+  return { available: true, reason: "", unet: m.unet, vae: m.vae };
+}
+
+function resolveImageEngine(pref, avail) {
+  return pref !== "studio" && avail && avail.available ? "h3i" : "studio";
+}
+
+function h3ImageEnginePref(current, choice, avail) {
+  const cur = ["h3i", "studio"].includes(current) ? current : "auto";
+  if (!avail || !avail.available) return cur;
+  return choice === "h3i" || choice === "studio" ? choice : cur;
+}
+
+function h3ImageNote(avail) {
+  if (!avail || avail.available) return "";
+  if (avail.reason === "probe") return "Could not ask ComfyUI whether H3-Image is available. It will try again when you open Image mode or press Refresh models in Settings.";
+  if (avail.reason === "node") return "H3-Image needs ComfyUI 0.45 or newer. Update ComfyUI to see it here.";
+  return "H3-Image files not found. Put minimax_h3_image_pruned_int8_convrot in diffusion_models and minimax_h3_image_vae_fp16 in vae, then press Refresh models in Settings. Links are in the README.";
+}
+
+function h3ImageSizeLabel(width, height) {
+  return width > 0 && height > 0 ? width + "x" + height : "source size";
+}
+
+function h3ImageStackKey(mode, engine) {
+  return mode === "image" && engine === "h3i" ? "h3i" : "main";
+}
+
+function h3LoraList(list) {
+  return (Array.isArray(list) ? list : []).filter((l) => l && typeof l === "object" && l.name).map((l) => ({ ...l }));
+}
+
+function h3LoraRows(list) {
+  return h3LoraList(list).concat([{ name: "", strength: 1, enabled: false }]);
+}
+
+function h3ImageLoraStore(key, current, saved) {
+  const s = saved || {};
+  if (key === "h3i") return { mode: h3LoraList(s.mode), h3i: h3LoraList(current) };
+  return { mode: h3LoraList(current), h3i: h3LoraList(s.h3i) };
+}
+
+function h3ImageLoraLoad(key, saved) {
+  const s = saved || {};
+  return h3LoraRows(key === "h3i" ? s.h3i : s.mode);
+}
+
+function h3ImageSaved(saved, aspectKeys) {
+  const s = saved && typeof saved === "object" ? saved : {};
+  const keys = Array.isArray(aspectKeys) ? aspectKeys : [];
+  return {
+    imgEngine: ["h3i", "studio"].includes(s.imgEngine) ? s.imgEngine : "auto",
+    imgH3MP: h3ImageMP(s.imgH3MP),
+    imgH3Aspect: typeof s.imgH3Aspect === "string" && keys.includes(s.imgH3Aspect) ? s.imgH3Aspect : "1:1",
+    imgH3Loras: h3LoraList(s.imgH3Loras),
+    sheetStyle: s.sheetStyle === "real" || (s.sheetStyle === undefined && s.chsStyle === "real") ? "real" : "ref",
+  };
+}
+
+const H3I_SHEET_RATIO = 1.5;
+
+function h3ImageSubAvailable(sub, engine) {
+  return sub !== "sheet" || engine === "h3i";
+}
+
+function h3ImageSheetNote(avail, pref) {
+  if (!avail || !avail.available) return h3ImageNote(avail);
+  return pref === "studio" ? "Character sheet needs the H3-Image engine. Pick H3-Image under Engine to use it." : "";
+}
+
+function h3ImageSheetPrompt(text, count, style) {
+  const n = Math.min(9, Math.max(1, Math.round(Number(count)) || 1));
+  const labels = Array.from({ length: n }, (_, i) => "<Picture " + (i + 1) + ">");
+  const who = n === 1 ? labels[0] + " shows" : labels.slice(0, -1).join(", ") + " and " + labels[n - 1] + (n === 2 ? " both show" : " all show");
+  const desc = String(text || "").trim().replace(/@Image(\d+)/gi, "<Picture $1>");
+  const lead = desc ? ": " + desc + (/[.!?]$/.test(desc) ? "" : ".") : ".";
+  const look = style === "real"
+    ? "Fully photorealistic studio photographs, unretouched, natural skin texture and natural fabric detail."
+    : "Draw every panel in exactly the same visual style as <Picture 1>: the same medium, line work, shading and colours.";
+  return "A professional character turnaround reference sheet. " + who + " one and the same character" + lead + " "
+    + "Keep the exact face, hairstyle, hair colour, outfit, accessories, colours, materials and proportions from the " + (n === 1 ? "picture" : "pictures") + ". Nothing is redesigned, simplified, added or left out. " + look + "\n\n"
+    + "The sheet is one landscape image on a seamless plain light grey background with soft even lighting, no cast shadows, no panel borders, no text, no labels, no logos and no watermarks. "
+    + "The character is identical in every panel and keeps the same relaxed A-pose, a calm neutral expression and the same eye line.\n\n"
+    + "LAYOUT: the sheet is divided into a wide left block and a narrow right column. "
+    + "LEFT BLOCK, three quarters of the sheet width and its full height: four full-body views side by side, equally spaced, at exactly the same scale and the same height, each showing the whole figure from head to boots with plain background above the head and below the boots, centred in its own quarter of the block. "
+    + "Only the viewing angle changes. Panel 1 is the FRONT view, facing the camera straight on. Panel 2 is the THREE-QUARTER view, turned 45 degrees. "
+    + "Panel 3 is the SIDE view, a strict profile at exactly 90 degrees: the camera sees only one side of the character, the far arm and far leg are hidden behind the near ones and the face is seen edge-on in silhouette. "
+    + "This panel must clearly differ from panel 2 and must not be a second three-quarter view. "
+    + "Panel 4 is the BACK view, seen from directly behind, showing the back of the hair, the back of the clothes and the back of the accessories.\n\n"
+    + "RIGHT COLUMN, one quarter of the sheet width: two head-and-shoulders portraits stacked one above the other, each centred in its own half of the column. "
+    + "Each portrait is a smaller, complete head-and-shoulders portrait that fills only about two thirds of the height of its half of the column: plain background above the hair and plain background below the shoulders, the shoulders end well above the bottom of the half, and the lower portrait leaves a clear band of plain background above the bottom edge of the sheet. Nothing is cropped by the edge of the sheet. "
+    + "The upper portrait is front-on with the face square to the camera, the lower portrait is a three-quarter view of the head turned 45 degrees. "
+    + "The two portraits are different from each other and each appears only once.";
+}
+
+function h3ImagePrompt(text) {
+  return String(text || "").replace(/@Image(\d+)/gi, "<Picture $1>");
+}
+
+function h3ImagePatch(tpl, o) {
+  const wf = JSON.parse(JSON.stringify(tpl));
+  const sheet = o.sub === "sheet";
+  const refs = o.sub === "t2i" ? [] : (o.refs || []).filter(Boolean).slice(0, o.sub === "edit" ? 1 : 9);
+  wf["1"].inputs.unet_name = o.unet;
+  wf["2"].inputs.clip_name = o.clip;
+  wf["3"].inputs.vae_name = o.vae;
+  wf["6"].inputs.seed = o.seed;
+  const cond = wf["4"].inputs;
+  cond.prompt = sheet ? h3ImageSheetPrompt(o.prompt, refs.length, o.style) : h3ImagePrompt(o.prompt);
+  const canvas = h3ImageCanvas(sheet ? H3I_SHEET_RATIO : o.ratio, o.mp);
+  if (o.sub === "edit" && refs.length) {
+    wf["200"] = { class_type: "LoadImage", inputs: { image: refs[0] }, _meta: { title: "Source Image" } };
+    wf["201"] = { class_type: "ImageScaleToTotalPixels", inputs: { image: ["200", 0], upscale_method: "lanczos", megapixels: h3ImageMP(o.mp), resolution_steps: 32 }, _meta: { title: "Scale Source" } };
+    wf["202"] = { class_type: "GetImageSize", inputs: { image: ["201", 0] }, _meta: { title: "Source Size" } };
+    cond.width = ["202", 0];
+    cond.height = ["202", 1];
+    cond["images.image_1"] = ["201", 0];
+  } else {
+    cond.width = canvas.width;
+    cond.height = canvas.height;
+    refs.forEach((name, i) => {
+      const id = String(200 + i);
+      wf[id] = { class_type: "LoadImage", inputs: { image: name }, _meta: { title: "Picture " + (i + 1) } };
+      cond["images.image_" + (i + 1)] = [id, 0];
+    });
+  }
+  let model = ["1", 0];
+  (o.loras || []).filter((l) => l && l.name && l.enabled !== false).forEach((l, i) => {
+    const id = String(100 + i);
+    wf[id] = { class_type: "LoraLoaderModelOnly", inputs: { model, lora_name: l.name, strength_model: l.strength }, _meta: { title: "LoRA" } };
+    model = [id, 0];
+  });
+  wf["6"].inputs.model = model;
+  return { wf, width: canvas.width, height: canvas.height };
+}
+
 const MODE_HINTS = {
   t2v:"Text to Video - generate a video from a text prompt only. No images or audio needed.",
   i2v:"Image to Video - animate from a first frame, converge to a last frame, or morph between both.",
   r2v:"Reference to Video - reference image = identity, reference video = motion, reference audio = final soundtrack.",
-  charsheet:"Create a character sheet for your character. Reference images become one stitched turnaround sheet (6 panels, or 4 for lower-VRAM GPUs).",
   audio_drive:"Audio Drive - the audio track drives the mouth movements and timing. Add a photo of the speaker for identity.",
-  keyframes:"Custom Keyframes - pin still images at chosen frames; the video morphs through them in order.",
-  extend:"Extend - continue a source video seamlessly beyond its ending, keeping its look and sound.",
-  chain:"Chain - multiple clips generated in sequence and stitched end-to-end with motion-context continuity.",
   mask:"Mask - paint the first frame or name a target, track it through a source video, and replace only that region.",
-  image:"Image - still image generation with MiniMax H3. Text to image, edit an image, or mix multiple references.",
+  image:"Image - still image generation with MiniMax H3. Text to image, edit an image, mix multiple references, or make a character sheet.",
 };
 
 const MODE_DESC = {
   t2v:"Generate a video from a text prompt only.",
   i2v:"Animate from a first frame, converge to a last frame, or morph between both.",
   r2v:"Image = identity, video = motion, audio = final soundtrack.",
-  charsheet:"Reference images become one coherent character, shown in a stitched turnaround sheet.",
   audio_drive:"The audio track drives the mouth. Add a photo of the speaker for identity.",
-  keyframes:"Pin still images at chosen frames; the video morphs through them in order.",
-  extend:"Continue a source video seamlessly beyond its ending.",
-  chain:"Clips generated in sequence, stitched with motion-context continuity.",
   mask:"Track a painted or text-selected region and replace it with H3 reference inpainting.",
-  image:"Still images with MiniMax H3. Text to image, edit an image, or mix references.",
+  image:"Still images with MiniMax H3. Text to image, edit an image, mix references, or make a character sheet.",
 };
 
 const PROMPT_DISCOVER_TIP="Or click Discover for ready templates.";
@@ -100,29 +348,30 @@ const PROMPT_PLACEHOLDERS={
   t2v:"Describe the shot, e.g. A fox trots through fresh snow at dawn, slow tracking shot, soft wind and crunching steps.",
   i2v:"Describe how the first frame comes alive, e.g. She turns to the window as rain taps the glass.",
   r2v:"Name references as <Picture 1>, <Video 1>, <Audio 1>, e.g. <Picture 1> dances, copying the moves in <Video 1>.",
-  charsheet:"Describe the character and outfit, e.g. Mara, an elf ranger with silver braids and a hooded leather coat.",
   audio_drive:"Describe the speaker and setting, e.g. <Picture 1> talks to the camera in a studio, nodding along to <Audio 1>.",
-  keyframes:"Describe the subject once and how it changes, e.g. A paper boat slowly unfolds into a white crane that flies away.",
-  extend:"Describe only what happens next, e.g. The car pulls away and the camera rises above the empty street.",
-  chain:"",
   mask:"Describe the replacement, e.g. A knight in silver armor from <Picture 1>, making the same moves as the original.",
   image:{
     t2i:"Describe style, subject, setting and light, e.g. Cinematic photo of an old fisherman mending nets at dusk.",
     edit:"Say what changes in @Image1, e.g. Make the jacket red leather and the scene a rainy night, keep the pose.",
     refmix:"Say what each image brings, e.g. The woman from @Image1 in the outfit from @Image2, painted like @Image3.",
   },
+  imageH3i:{
+    t2i:"Describe the picture as one long English caption, e.g. A cinematic photo of an old fisherman mending nets at dusk, warm light on his hands, wooden boats behind him.",
+    edit:"Say what changes in <Picture 1>, e.g. Replace the jacket in <Picture 1> with a red leather one, keep the pose and the face.",
+    refmix:"Name each image as <Picture 1>, <Picture 2>, e.g. The woman from <Picture 1> in the outfit from <Picture 2>, painted like <Picture 3>.",
+    sheet:"Describe the character and outfit, e.g. Mara, an elf ranger with silver braids and a hooded leather coat.",
+  },
 };
-function promptPlaceholder(mode,imgSub){
+function promptPlaceholder(mode,imgSub,engine){
   const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
-  const img=PROMPT_PLACEHOLDERS.image;
+  const img=engine==="h3i"?PROMPT_PLACEHOLDERS.imageH3i:PROMPT_PLACEHOLDERS.image;
   const ex=mode==="image"?(own(img,imgSub)?img[imgSub]:img.t2i):(own(PROMPT_PLACEHOLDERS,mode)?PROMPT_PLACEHOLDERS[mode]:PROMPT_PLACEHOLDERS.t2v);
   return ex?`${ex}\n${PROMPT_DISCOVER_TIP}`:"";
 }
 
 const TEMPLATES = {
   t2v:"t2v.json", i2v:"i2v.json", r2v:"r2v.json", audio_drive:"audio_drive.json",
-  keyframes:"keyframes.json", extend:"video_extend.json", chain:"chain_section.json",
-  mask:"mask.json", image:"image.json", charsheet:"charsheet.json",
+  mask:"mask.json", image:"image.json", imageH3i:"image_h3i.json",
 };
 
 const DEFAULT_MODELS = {
@@ -131,6 +380,8 @@ const DEFAULT_MODELS = {
   clip:"qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
   vaeVideo:"minimax_h3_video_vae_fp16.safetensors",
   vaeAudio:"minimax_h3_audio_vae_fp32.safetensors",
+  unetImg:"minimax_h3_image_pruned_int8_convrot.safetensors",
+  vaeImg:"minimax_h3_image_vae_fp16.safetensors",
   sam3:"",
   tae:"taeh3.safetensors",
   upscaleDit:"none",
@@ -153,31 +404,6 @@ const _fileMatches=(file,exts)=>{
 function snapFrames(seconds, fps=24){
   const base = Math.max(5, Math.round(seconds * fps));
   return base + ((5 - (base % 17)) + 17) % 17;
-}
-
-// Character Sheet timing: one locked 5 s / 124-frame generation (5 + 17 * 7)
-// where the camera orbits a frozen character. Frames are pulled at fixed
-// indices and stitched into the sheet grid. 6 panels = full 360 orbit + two
-// face beats; 4 panels = cheaper 180 orbit + one face beat.
-const CHARSHEET_LENGTH = 124;
-function charsheetPanelIndices(panels){
-  return Number(panels)===4 ? [2,24,45,68] : [2,21,42,63,84,113];
-}
-
-// Plan the target latent length and AV context window for Extend mode. Output
-// is [source video] + [new content], and the new content is the generated
-// latent minus the preserved AV context prefix, so the target must be context
-// + requested extension. Both the target and the context stay on H3's 17-frame
-// grid (5 + 17k); the context also lands on a shared 24fps/40Hz video+audio
-// boundary (39/90/141/192/...) or the fork's context node snaps it down and the
-// extension silently grows. Kept in sync with planExtend in h3_helpers.mjs.
-function planExtend(duration, fps=24){
-  const wantNew = Math.max(1, Math.round(Number(duration) * fps));
-  const maxTarget = 736;
-  const maxBlocks = Math.max(1, Math.floor((maxTarget - 39) / 17));
-  const blocks = Math.max(1, Math.min(Math.round(wantNew / 17) || 1, maxBlocks));
-  const newFrames = blocks * 17;
-  return { contextLength: 39, targetLength: 39 + newFrames, newFrames };
 }
 
 function mediaKey(item){
@@ -638,7 +864,7 @@ function infoIcon(txt){
   tx(ic,"i");
   const show=()=>{
     if(!_infoTipEl){
-      _infoTipEl=mk("div",{position:"fixed",background:C.bg1,border:`1px solid ${C.borderH}`,borderRadius:"8px",padding:"9px 11px",fontSize:"10px",lineHeight:"1.55",color:C.text,maxWidth:"280px",zIndex:"999999",pointerEvents:"none",boxShadow:"0 10px 32px rgba(0,0,0,.95)",whiteSpace:"pre-line",wordBreak:"break-word",fontFamily:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"});
+      _infoTipEl=mk("div",{position:"fixed",background:C.bg1,border:`1px solid ${C.borderH}`,borderRadius:"8px",padding:"9px 11px",fontSize:"10px",lineHeight:"1.55",color:C.text,maxWidth:"280px",zIndex:"2147483000",pointerEvents:"none",boxShadow:"0 10px 32px rgba(0,0,0,.95)",whiteSpace:"pre-line",wordBreak:"break-word",fontFamily:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"});
       document.body.appendChild(_infoTipEl);
     }
     tx(_infoTipEl,txt);
@@ -663,7 +889,7 @@ function infoIcon(txt){
 function attachTip(el,txt){
   el.addEventListener("mouseenter",()=>{
     if(!_infoTipEl){
-      _infoTipEl=mk("div",{position:"fixed",background:C.bg1,border:`1px solid ${C.borderH}`,borderRadius:"8px",padding:"9px 11px",fontSize:"10px",lineHeight:"1.55",color:C.text,maxWidth:"280px",zIndex:"999999",pointerEvents:"none",boxShadow:"0 10px 32px rgba(0,0,0,.95)",whiteSpace:"pre-line",wordBreak:"break-word",fontFamily:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"});
+      _infoTipEl=mk("div",{position:"fixed",background:C.bg1,border:`1px solid ${C.borderH}`,borderRadius:"8px",padding:"9px 11px",fontSize:"10px",lineHeight:"1.55",color:C.text,maxWidth:"280px",zIndex:"2147483000",pointerEvents:"none",boxShadow:"0 10px 32px rgba(0,0,0,.95)",whiteSpace:"pre-line",wordBreak:"break-word",fontFamily:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"});
       document.body.appendChild(_infoTipEl);
     }
     tx(_infoTipEl,txt);
@@ -678,8 +904,10 @@ function attachTip(el,txt){
     _infoTipEl.style.left=left+"px";
     _infoTipEl.style.top=top+"px";
   });
-  el.addEventListener("mouseleave",()=>{ if(_infoTipEl) _infoTipEl.style.display="none"; });
+  el.addEventListener("mouseleave",hideInfoTip);
 }
+
+function hideInfoTip(){ if(_infoTipEl) _infoTipEl.style.display="none"; }
 
 async function h3Copy(text){
   text=String(text==null?"":text);
@@ -804,7 +1032,7 @@ function promptLinkAncestors(links,socketLinkId){
 }
 // Per-mode sampler/scheduler. Mirrored in h3_helpers.mjs (kept in sync).
 function modeSamplerScheduler(mode,stored){
-  const def=(mode==="charsheet")?["euler","linear_quadratic"]:["res_multistep","simple"];
+  const def=["res_multistep","simple"];
   return [
     (stored&&stored.samplerName!==undefined)?stored.samplerName:def[0],
     (stored&&stored.schedulerName!==undefined)?stored.schedulerName:def[1],
@@ -1109,6 +1337,7 @@ function DD(items,selected,onChange){
   let _rows=[], _hi=-1;
   const _norm=(s)=>{ if(s&&typeof s==="object") s=s.label!=null?s.label:(s.value!=null?s.value:""); return String(s||"").replace(/\\/g,"/").replace(/\.safetensors$/i,"").toLowerCase(); };
   const render=q=>{
+    hideInfoTip();
     list.innerHTML="";
     _rows=[];_hi=-1;
     const tokens=loraQueryTokens(q);
@@ -1130,9 +1359,12 @@ function DD(items,selected,onChange){
         r.appendChild(sub);
       }
       r.title=(item&&typeof item==="object"&&(item.title||item.tip))?(item.title||item.tip):lbl;
+      if(item&&typeof item==="object"&&item.hint){ attachTip(r,item.hint); r.title=""; }
       r.onmouseenter=()=>{ if(_rows.indexOf(r)!==_hi) r.style.background=C.bg3; };
       r.onmouseleave=()=>{ if(_rows.indexOf(r)!==_hi) r.style.background=isSel?C.bg2:"transparent"; };
-      r.onclick=()=>{val=item;tx(trigTxt,_trigLabel(item));trigTxt.style.color=lbl?C.lime:C.muted;_setTitle(item);close();onChange(_valOf(item));};
+      const dis=!!(item&&typeof item==="object"&&item.disabled);
+      if(dis){ r.style.opacity=".45"; r.style.cursor="not-allowed"; r.style.color=C.muted; }
+      r.onclick=()=>{if(dis)return;val=item;tx(trigTxt,_trigLabel(item));trigTxt.style.color=lbl?C.lime:C.muted;_setTitle(item);close();onChange(_valOf(item));};
       list.appendChild(r);
       _rows.push(r);
     });
@@ -1184,6 +1416,7 @@ function DD(items,selected,onChange){
     _followRaf=requestAnimationFrame(_follow);
   };
   const close=()=>{
+    hideInfoTip();
     panel.style.display="none";
     if(_followRaf){cancelAnimationFrame(_followRaf);_followRaf=0;}
     if(panel.parentNode)panel.parentNode.removeChild(panel);
@@ -2146,7 +2379,7 @@ const _finishRun=async(pid=null,failed=false)=>{
 // -- Queued-job counter: shows how many + Queue jobs are still waiting and in
 // which modes. Tracked per prompt_id; reconciled against GET /queue so external
 // clears (ComfyUI's own queue panel) are reflected instead of leaking.
-const _QUEUE_MODE_SHORT={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio",keyframes:"KF",extend:"Ext",chain:"Chain",mask:"Mask",image:"Img",charsheet:"Sheet"};
+const _QUEUE_MODE_SHORT={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio",mask:"Mask",image:"Img"};
 function resultMedia(list){
   return Array.isArray(list)?list.filter(it=>it&&it.type!=="input"):[];
 }
@@ -2305,7 +2538,7 @@ app.registerExtension({
 
     nodeType.prototype._buildUI=function(){
       const self=this;
-      const saved=loadState();
+      const saved=migrateSavedState(loadState());
       const _QF=QUALITY_PRESET_FLAGS;
       const _QL={balanced:"Balanced",speed:"Speed",high:"High Quality",turbo:"Turbo (Speed LoRA)",native:"Native",draft:"SLA Draft",custom:"Custom"};
       const _matchQ=()=>matchQualityPreset({sol:S.optSol,sage:S.optSage,kitchen:S.optKitchen,sla:S.optSla},_QF);
@@ -2346,8 +2579,6 @@ app.registerExtension({
           refVideos:       (Array.isArray(saved.refVideos)?saved.refVideos:[]).map(v=>(typeof v==="string")?{name:v,useAudio:false}:{name:(v&&v.name)||"",useAudio:!!(v&&v.useAudio),width:(v&&Number(v.width))||null,height:(v&&Number(v.height))||null}).filter(v=>v.name).slice(0,3),
           refAudios:       (Array.isArray(saved.refAudios)?saved.refAudios:[]).filter(Boolean).slice(0,3),
           audioFile:       saved.audioFile||null,
-          extendVideo:     saved.extendVideo||null,
-          extendVideoSize: (saved.extendVideoSize&&saved.extendVideoSize.width>0&&saved.extendVideoSize.height>0)?{width:Number(saved.extendVideoSize.width),height:Number(saved.extendVideoSize.height)}:null,
           maskVideo:       saved.maskVideo||null,
           maskVideoSize:   (saved.maskVideoSize&&saved.maskVideoSize.width>0&&saved.maskVideoSize.height>0)?{width:Number(saved.maskVideoSize.width),height:Number(saved.maskVideoSize.height)}:null,
           maskStartTime:   Number.isFinite(Number(saved.maskStartTime))&&Number(saved.maskStartTime)>0?Number(saved.maskStartTime):0,
@@ -2357,8 +2588,6 @@ app.registerExtension({
           maskCropScale:   Number.isFinite(Number(saved.maskCropScale))?Number(saved.maskCropScale):1.5,
           maskAudioMode: ["preserve","preserve_no_lipsync","regenerate"].includes(saved.maskAudioMode)?saved.maskAudioMode:(saved.maskRegenerateAudio===true?"regenerate":"preserve"),
           maskMotionType: ["source","silhouette","chroma"].includes(saved.maskMotionType)?saved.maskMotionType:"chroma",
-          kf:              (Array.isArray(saved.kf)&&saved.kf.length)?saved.kf.map(k=>({img:k.img||null,pos:k.pos||0,width:(k&&Number(k.width))||null,height:(k&&Number(k.height))||null})):[{img:null,pos:1,width:null,height:null},{img:null,pos:62,width:null,height:null},{img:null,pos:124,width:null,height:null}],
-          chainClips:      Array.isArray(saved.chainClips)&&saved.chainClips.length? saved.chainClips : [{prompt:"",duration:5},{prompt:"",duration:5}],
           models:          Object.assign({}, DEFAULT_MODELS, saved.models||{}),
           speedLora:       saved.speedLora||"",
           speedLoraStrength: (typeof saved.speedLoraStrength==="number"&&isFinite(saved.speedLoraStrength))?saved.speedLoraStrength:1.0,
@@ -2369,7 +2598,6 @@ app.registerExtension({
           soundEnabled:    saved.soundEnabled!==undefined?saved.soundEnabled:true,
           sound:           saved.sound||"chime",
           accent:          (saved.accent&&saved.accent!=="#f0ff41"&&saved.accent.toLowerCase()!=="#c0a996"&&saved.accent.toLowerCase()!=="#00e5ff")?saved.accent:ACCENT_DEFAULT,
-          mcLength:        saved.mcLength!==undefined?saved.mcLength:22,
           customW:         saved.customW||960,
           customH:         saved.customH||544,
           resDriveFrom:    (saved.resDriveFrom&&typeof saved.resDriveFrom==="object"&&!Array.isArray(saved.resDriveFrom))?saved.resDriveFrom:{},
@@ -2378,7 +2606,6 @@ app.registerExtension({
           upscaleMethod:   saved.upscaleMethod||"seedvr",
           modeSettings:    (saved.modeSettings&&typeof saved.modeSettings==="object")?saved.modeSettings:{},
           autoSave:        saved.autoSave!==undefined?saved.autoSave:true,
-          autoStage:       saved.autoStage!==undefined?saved.autoStage:true,
           livePreview:     saved.livePreview===true,
           livePreviewMode: (saved.livePreviewMode==="fast"||saved.livePreviewMode==="detailed")?saved.livePreviewMode:"balanced",
           generating:      false,
@@ -2390,13 +2617,12 @@ app.registerExtension({
           imgW:            planImageCanvas({mode:"custom",width:saved.imgW||1024,height:saved.imgH||1024}).width,
           imgH:            planImageCanvas({mode:"custom",width:saved.imgW||1024,height:saved.imgH||1024}).height,
           imgProfile:      saved.imgProfile||"base_quality_20",
+          ...h3ImageSaved(saved,Object.keys(IMG_ASPECT_RATIOS)),
           imgRefs:         (Array.isArray(saved.imgRefs)?saved.imgRefs:[]).filter(Boolean).slice(0,9),
           imgEditSrc:      typeof saved.imgEditSrc==="string"?saved.imgEditSrc:((saved.imgSub==="edit"&&saved.imgRefs&&saved.imgRefs[0])||null),
           imgRefsSize:     (saved.imgRefsSize&&typeof saved.imgRefsSize==="object"&&!Array.isArray(saved.imgRefsSize))?saved.imgRefsSize:{},
           resOrientation:  ["auto","landscape","portrait"].includes(saved.resOrientation)?saved.resOrientation:"auto",
-          chsPanels:       saved.chsPanels===4?4:6,
-          chsStyle:        saved.chsStyle==="real"?"real":"ref",
-          chsSavePanels:   saved.chsSavePanels===true,
+          sheetRefs:       (Array.isArray(saved.sheetRefs)?saved.sheetRefs:[]).filter(Boolean).slice(0,9),
         };
       }
       const S=self._h3_S;
@@ -2404,6 +2630,7 @@ app.registerExtension({
       S.refVideos=(Array.isArray(S.refVideos)?S.refVideos:[]).filter(v=>v&&(typeof v==="string"||v.name)).slice(0,3);
       S.refAudios=(Array.isArray(S.refAudios)?S.refAudios:[]).filter(Boolean).slice(0,3);
       S.imgRefs=(Array.isArray(S.imgRefs)?S.imgRefs:[]).filter(Boolean).slice(0,9);
+      S.sheetRefs=(Array.isArray(S.sheetRefs)?S.sheetRefs:[]).filter(Boolean).slice(0,9);
       const _fitCfgFor=(state=S)=>{
         if(!state.fitCfg||typeof state.fitCfg!=="object") state.fitCfg={};
         if(!state.fitCfg[state.mode]||typeof state.fitCfg[state.mode]!=="object") state.fitCfg[state.mode]={key:null,mode:"fit",custom:null};
@@ -2421,6 +2648,13 @@ app.registerExtension({
       };
       let _updRecipeFn=null;
       let _syncFitRowFn=null;
+      let _syncImgEngineFn=null;
+      let _imgNodeFound=false;
+      let _imgDetectDone=false;
+      let _imgProbeFailed=false;
+      let _imgProbeBusy=null;
+      let _loraKey="main";
+      let _applyLoraKeyFn=null;
       let _updPlaceholderLabelFn=null;
       let _updateFramesLabel=null;
       let _syncLiveToggle=null;
@@ -2437,35 +2671,36 @@ function persist(){
         // quality/resolution/loras survive workflow-tab switches (they used to be
         // captured only when switching mode tabs, so a stale snapshot overwrote
         // the just-changed value on rebuild).
-        S.modeSettings[S.mode]={prompt:S.prompt,steps:S.steps,quality:S.quality,resolution:S.resolution,duration:S.duration,loras:JSON.parse(JSON.stringify(S.loras||[])),optSol:S.optSol,optSage:S.optSage,optKitchen:S.optKitchen,optSla:S.optSla,optH3Memory:S.optH3Memory,optSpectrum:S.optSpectrum,samplerName:S.samplerName,schedulerName:S.schedulerName};
+        const _stk=h3ImageLoraStore(_loraKey,S.loras,{mode:(S.modeSettings.image||{}).loras,h3i:S.imgH3Loras});
+        S.imgH3Loras=_stk.h3i;
+        S.modeSettings[S.mode]={prompt:S.prompt,steps:S.steps,quality:S.quality,resolution:S.resolution,duration:S.duration,loras:_loraKey==="h3i"?_stk.mode:JSON.parse(JSON.stringify(S.loras||[])),optSol:S.optSol,optSage:S.optSage,optKitchen:S.optKitchen,optSla:S.optSla,optH3Memory:S.optH3Memory,optSpectrum:S.optSpectrum,samplerName:S.samplerName,schedulerName:S.schedulerName};
         if(_updRecipeFn){ try{ _updRecipeFn(); }catch(e){} }
         saveState({
           mode:S.mode,prompt:S.prompt,resolution:S.resolution,duration:S.duration,
           steps:S.steps,quality:S.quality,optSol:S.optSol,optSage:S.optSage,optKitchen:S.optKitchen,optSla:S.optSla,optH3Memory:S.optH3Memory,optSpectrum:S.optSpectrum,samplerName:S.samplerName,schedulerName:S.schedulerName,randomizeSeed:S.randomizeSeed,seed:S.seed,batch:S.batch,
-          loras:S.loras,loraFav:S.loraFav,loraRecent:S.loraRecent,loraStacks:S.loraStacks,chainClips:S.chainClips.map(c=>({prompt:c.prompt,duration:c.duration})),
+          loras:S.loras,loraFav:S.loraFav,loraRecent:S.loraRecent,loraStacks:S.loraStacks,
           firstFrame:S.firstFrame,lastFrame:S.lastFrame,
           firstFrameSize:S.firstFrameSize,lastFrameSize:S.lastFrameSize,
           firstFrameOrientation:S.firstFrameOrientation,lastFrameOrientation:S.lastFrameOrientation,
           refImages:S.refImages,refImageSizes:S.refImageSizes,
           refVideos:S.refVideos,refAudios:S.refAudios,
-          audioFile:S.audioFile,extendVideo:S.extendVideo,extendVideoSize:S.extendVideoSize,
+          audioFile:S.audioFile,
           maskVideo:S.maskVideo,maskVideoSize:S.maskVideoSize,maskSeed:S.maskSeed,
           maskStartTime:S.maskStartTime,maskTarget:S.maskTarget,maskThreshold:S.maskThreshold,maskCropScale:S.maskCropScale,
           maskAudioMode:S.maskAudioMode,
           maskMotionType:S.maskMotionType,
-          kf:(S.kf||[]).map(k=>({img:k.img||null,pos:k.pos||0,width:k.width||null,height:k.height||null})),
           models:S.models,speedLora:S.speedLora,speedLoraStrength:S.speedLoraStrength,shiftVideo:S.shiftVideo,shiftAudio:S.shiftAudio,audioOn:S.audioOn,fps:S.fps,
-          soundEnabled:S.soundEnabled,sound:S.sound,accent:S.accent,mcLength:S.mcLength,
+          soundEnabled:S.soundEnabled,sound:S.sound,accent:S.accent,
           upscaleFactor:S.upscaleFactor,upscaleMethod:S.upscaleMethod,
           modeSettings:S.modeSettings,
           autoSave:S.autoSave,customW:S.customW,customH:S.customH,
-          autoStage:S.autoStage,
           resDriveFrom:S.resDriveFrom,fitCfg:S.fitCfg,
           playOnFinish:S.playOnFinish,folded:S.folded,livePreview:S.livePreview,
           livePreviewMode:S.livePreviewMode,
           imgSub:S.imgSub,imgAspect:S.imgAspect,imgMP:S.imgMP,imgW:S.imgW,imgH:S.imgH,
           imgProfile:S.imgProfile,imgRefs:S.imgRefs,imgEditSrc:S.imgEditSrc,imgRefsSize:S.imgRefsSize,
-          chsPanels:S.chsPanels,chsStyle:S.chsStyle,chsSavePanels:S.chsSavePanels,
+          imgEngine:S.imgEngine,imgH3MP:S.imgH3MP,imgH3Aspect:S.imgH3Aspect,imgH3Loras:S.imgH3Loras,
+          sheetRefs:S.sheetRefs,sheetStyle:S.sheetStyle,
           resOrientation:S.resOrientation,
         });
         if(_syncFitRowFn){ try{ _syncFitRowFn(); }catch(e){} }
@@ -2496,12 +2731,6 @@ function persist(){
         if(!_validSize({width:v.width,height:v.height})) return null;
         return _labelSize({width:v.width,height:v.height}, `Video ${idx+1}`);
       };
-      const _kfSize=(state,idx)=>{
-        const k=state.kf&&state.kf[idx];
-        if(!k||!k.img) return null;
-        if(!_validSize({width:k.width,height:k.height})) return null;
-        return _labelSize({width:k.width,height:k.height}, `Keyframe ${k.pos}`);
-      };
       const _imgRefSize=(state,idx)=>{
         const name=state.imgRefs&&state.imgRefs[idx];
         if(!name) return null;
@@ -2519,10 +2748,6 @@ function persist(){
         } else if(mode==="r2v"||mode==="audio_drive"){
           (state.refImages||[]).forEach((n,i)=>{ const r=_refImageSize(state,i); if(r) push(`ref:${i}`,r.label,r); });
           (state.refVideos||[]).forEach((v,i)=>{ const r=_refVideoSize(state,i); if(r) push(`video:${i}`,r.label,r); });
-        } else if(mode==="keyframes"){
-          (state.kf||[]).forEach((k,i)=>{ const r=_kfSize(state,i); if(r) push(`kf:${i}`,r.label,r); });
-        } else if(mode==="extend"){
-          push("src","Source video",state.extendVideoSize);
         } else if(mode==="mask"){
           push("masksrc","Source video",state.maskVideoSize);
         }
@@ -2547,7 +2772,6 @@ function persist(){
       const _effectiveResOrientation=(state=S)=>{
         if(state.resOrientation!=="auto") return state.resOrientation;
         if(state.mode==="mask") return "landscape";
-        if(state.mode==="charsheet") return "portrait";
         const src=_fitSourceSize(state);
         if(!src) return "landscape";
         return aspect(src.width,src.height)||"landscape";
@@ -2676,7 +2900,7 @@ function persist(){
           .h3-chip.btn:hover{background:var(--h3-hover);}
           .h3-chip.btn:hover .cv{color:var(--h3accent);}
           .h3-chip.btn:focus-visible{box-shadow:0 0 0 2px rgba(var(--h3accent-rgb),.35);}
-          /* ghost remove button (LoRA / keyframe / clip rows) */
+          /* ghost remove button (LoRA rows) */
           .h3-rmbtn{width:26px;height:26px;border-radius:9px;background:var(--h3-field);border:1px solid var(--h3-line);color:var(--h3-tx3);font-size:11px;font-weight:600;line-height:1;padding:0;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;transition:border-color .15s,color .15s,background-color .15s;}
           .h3-rmbtn:hover{border-color:rgba(255,128,128,.55);color:var(--h3-err);background:rgba(255,128,128,.07);}
           .h3-rmbtn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(255,128,128,.3);}
@@ -2764,14 +2988,11 @@ function persist(){
         i2v:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M6 17l4-4 3 3 2-2 3 3"/>',
         r2v:'<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13.5l9 5 9-5"/>',
         audio_drive:'<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>',
-        keyframes:'<path d="M12 4l7 8-7 8-7-8 7-8z"/>',
-        extend:'<path d="M4 12h14M13 6l6 6-6 6"/>',
-        chain:'<path d="M10.5 13.5a4 4 0 005.7 0l2.8-2.8a4 4 0 00-5.7-5.7l-1.4 1.4"/><path d="M13.5 10.5a4 4 0 00-5.7 0L5 13.3a4 4 0 005.7 5.7l1.4-1.4"/>',
         mask:'<path d="M4 4h16v16H4z"/><path d="M8 15c2-5 5-7 9-8M7 17l3-1-2-2-1 3z"/>',
         image:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M6 17l4-4 3 3 2-2 3 3"/>',
         charsheet:'<rect x="4" y="4" width="7" height="7" rx="1.2"/><rect x="13" y="4" width="7" height="7" rx="1.2"/><rect x="4" y="13" width="7" height="7" rx="1.2"/><rect x="13" y="13" width="7" height="7" rx="1.2"/>',
       };
-      const MODE_SHORT={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio",keyframes:"Keys",extend:"Extend",chain:"Chain",mask:"Mask",image:"Image",charsheet:"Sheet"};
+      const MODE_SHORT={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio",mask:"Mask",image:"Image"};
       const modesWrap=mk("div",{}, {className:"h3-modes"});
       const modeEls={};
       const _updateTabs=()=>{
@@ -2820,6 +3041,8 @@ function persist(){
 
       let _M={checkpoints:[],diffusion:[],text_encoders:[],vaes:[],loras:[],loraTxt:new Set()};
       const modelDDs={};
+      const _imgEngineAvail=()=>h3ImageEngine({hasNode:_imgNodeFound,probeFailed:_imgProbeFailed,diffusion:_M.diffusion,vaes:_M.vaes,unet:S.models.unetImg,vae:S.models.vaeImg});
+      const _imgEngine=()=>resolveImageEngine(S.imgEngine,_imgEngineAvail());
       const _mkModelRow=(key,label,items=[],onChange)=>{
         const w=mk("div",{marginBottom:"12px"});
         w.appendChild(cap(label));
@@ -2831,6 +3054,10 @@ function persist(){
       const unetT2VRow=_mkModelRow("unetT2V","Diffusion model (T2V / I2V)");
       const unetR2VRow=_mkModelRow("unetR2V","Diffusion model (R2V / refs)");
       const clipRow=_mkModelRow("clip","Text encoder (CLIP)");
+      const unetImgRow=_mkModelRow("unetImg","H3-Image diffusion model",[],()=>_syncImgEngineFn&&_syncImgEngineFn());
+      unetImgRow.firstChild.appendChild(infoIcon("Used by the H3-Image engine in Image mode. Needs the minimax_h3_image diffusion file in a diffusion_models folder."));
+      const vaeImgRow=_mkModelRow("vaeImg","H3-Image VAE",[],()=>_syncImgEngineFn&&_syncImgEngineFn());
+      vaeImgRow.firstChild.appendChild(infoIcon("The H3-Image engine uses its own VAE, minimax_h3_image_vae_fp16, not the H3 video VAE."));
       const vaeVRow=_mkModelRow("vaeVideo","Video VAE");
       const vaeARow=_mkModelRow("vaeAudio","Audio VAE");
       const sam3Row=_mkModelRow("sam3","SAM 3 tracker checkpoint");
@@ -2858,9 +3085,9 @@ function persist(){
       const speedLoraDD=DD(["none"],S.speedLora,v=>{S.speedLora=v==="none"?"":v;persist();});
       speedLoraWrap.appendChild(speedLoraDD.el);
       const speedLoraHint=mk("div",{fontSize:"9px",color:C.muted,marginTop:"4px",lineHeight:"1.4"});
-      tx(speedLoraHint,"Used by the Turbo quality preset. Character Sheet mode pre-selects the ref2v 4-step turbo LoRA, the one the reference workflow wires in.");
+      tx(speedLoraHint,"Used by the Turbo quality preset.");
       speedLoraWrap.appendChild(speedLoraHint);
-      const audioToggle=Toggle("Generate native audio",S.audioOn,v=>{S.audioOn=v;persist();},"Audio Drive and R2V (with audio refs) always use the audio you provide - this toggle only controls the model's own generated soundtrack in T2V / I2V / Keyframes. You do not need to turn it off for audio modes.");
+      const audioToggle=Toggle("Generate native audio",S.audioOn,v=>{S.audioOn=v;persist();},"Audio Drive and R2V (with audio refs) always use the audio you provide - this toggle only controls the model's own generated soundtrack in T2V and I2V. You do not need to turn it off for audio modes.");
       const soundToggle=Toggle("Notification sound on complete",S.soundEnabled,v=>{S.soundEnabled=v;persist();});
       const playOnFinishToggle=Toggle("Play video on finish",S.playOnFinish,v=>{S.playOnFinish=v;persist();});
       const sndWrap=mk("div",{marginBottom:"12px"});
@@ -2897,7 +3124,7 @@ function persist(){
       tx(supBtn,"Buy me a coffee");
       supBtn.onclick=()=>window.open(SUPPORT_URL,"_blank");
       supWrap.append(supCap,supBtn);
-      settingsOverlay.append(settHdr,unetT2VRow,unetR2VRow,clipRow,vaeVRow,vaeARow,sam3Row,taeRow,upMethodWrap,upDitRow,upVaeRow,upHint,speedLoraWrap,audioToggle.el,soundToggle.el,playOnFinishToggle.el,sndWrap,accWrap,supWrap);
+      settingsOverlay.append(settHdr,unetT2VRow,unetR2VRow,unetImgRow,clipRow,vaeVRow,vaeARow,vaeImgRow,sam3Row,taeRow,upMethodWrap,upDitRow,upVaeRow,upHint,speedLoraWrap,audioToggle.el,soundToggle.el,playOnFinishToggle.el,sndWrap,accWrap,supWrap);
 
       // -- HISTORY OVERLAY ---------------------------------------------------
       const historyOverlay=mk("div",{
@@ -2936,11 +3163,11 @@ function persist(){
       let _histItems=[];
       let _histOpenId=null;
       // History row mode metadata: per-mode icon+color, upscale methods, turbo
-      const _HIST_MODE_COLORS={t2v:"#c0a996",i2v:"#5aa8ff",r2v:"#5fd08c",audio_drive:"#c07fff",keyframes:"#ffc266",extend:"#7ed491",chain:"#4dd0e1",mask:"#ff7f6e",image:"#f0a0c0",charsheet:"#6fd3c7"};
+      const _HIST_MODE_COLORS={t2v:"#c0a996",i2v:"#5aa8ff",r2v:"#5fd08c",audio_drive:"#c07fff",mask:"#ff7f6e",image:"#f0a0c0",charsheet:"#6fd3c7"};
       const _MODE_LABEL={charsheet:"Character Sheet"};
       const _HIST_UP_COLORS={rtx:"#5aa8ff",seedvr:"#c07fff"};
       const _histModeMeta=(mode)=>{
-        const m=String(mode||"");
+        const m=fallbackMode(String(mode||""));
         const up=m.match(/^Upscale\s+(\d+)x\s+\(([^)]+)\)/i);
         if(up){
           const isRtx=/rtx/i.test(up[2]);
@@ -2965,7 +3192,8 @@ function persist(){
         }
         const meta=mk("div",{display:"flex",alignItems:"center",gap:"8px",flexShrink:"0",flexWrap:"wrap"});
         const mBadge=mk("span",{fontSize:"9px",fontWeight:"700",letterSpacing:".06em",color:C.lime,border:`1px solid rgba(var(--h3accent-rgb),.4)`,borderRadius:"5px",padding:"2px 8px",background:"rgba(var(--h3accent-rgb),.08)"});
-        tx(mBadge,_MODE_LABEL[it.mode]||it.mode||"");
+        const _hm=fallbackMode(it.mode);
+        tx(mBadge,_MODE_LABEL[_hm]||_hm||"");
         const mTime=mk("span",{fontSize:"10px",color:C.muted});tx(mTime,_fmtTime(it.timestamp));
         const mInfo=mk("span",{fontSize:"9px",color:C.muted});
         tx(mInfo,`${it.resolution||""}${it.duration?(" - "+it.duration+"s"):""} - seed ${it.seed??"?"}`);
@@ -3009,33 +3237,8 @@ function persist(){
             const v=mk("img",{width:"100%",height:"100%",maxHeight:"100%",borderRadius:"8px",background:"#000",objectFit:"contain",outline:"none",display:"block",flex:"1 1 0",minHeight:"180px"},{src:vurl,alt:"Generated image"});
             secResult.appendChild(v);
           } else {
-            const wrapV=mk("div",{position:"relative",flex:"1 1 0",minHeight:"0",display:"flex",flexDirection:"column"});
             const v=mk("video",{width:"100%",flex:"1 1 0",minHeight:"0",height:"0",borderRadius:"8px",background:"#000",objectFit:"contain",outline:"none"},{controls:true,src:vurl});
-            const exBtn=mk("button",{position:"absolute",top:"8px",right:"8px",background:"rgba(12,12,12,.82)",border:`1px solid rgba(var(--h3accent-rgb),.5)`,borderRadius:"7px",padding:"4px 10px",fontSize:"9px",fontWeight:"700",color:C.lime,cursor:"pointer",outline:"none",display:"flex",alignItems:"center",gap:"5px",backdropFilter:"blur(6px)",zIndex:"2",transition:"border-color .15s"});
-            tx(exBtn,"Send to Extend");
-            exBtn.onmouseenter=()=>{exBtn.style.borderColor=C.lime;};
-            exBtn.onmouseleave=()=>{exBtn.style.borderColor="rgba(var(--h3accent-rgb),.5)";};
-            exBtn.onclick=async()=>{
-              exBtn.disabled=true;tx(exBtn,"Sending...");
-              try{
-                const stage=await fetch("/h3one/stage_input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:it.video,subfolder:it.subfolder||"",type:fileType})});
-                const sd=await stage.json();
-                if(!sd.ok) throw new Error(sd.error||"Could not copy the video");
-                S.extendVideo=sd.name;
-                persist();
-                exSlot._restorePreview(sd.name);
-                closeOverlayFade(historyOverlay);
-                _switchMode("extend");
-              }catch(e){
-                exBtn.disabled=false;
-                tx(exBtn,"File missing");
-                exBtn.style.borderColor="rgba(220,80,80,.6)";
-                exBtn.style.color="#ff8a8a";
-                setTimeout(()=>{tx(exBtn,"Send to Extend");exBtn.style.borderColor="rgba(var(--h3accent-rgb),.5)";exBtn.style.color=C.lime;},2600);
-              }
-            };
-            wrapV.append(v,exBtn);
-            secResult.appendChild(wrapV);
+            secResult.appendChild(v);
           }
         } else {
           const none=mk("div",{fontSize:"10px",color:C.muted});tx(none,"No video recorded.");
@@ -3059,7 +3262,7 @@ function persist(){
         try{const r=await fetch("/h3one/history");const d=await r.json();items=d.items||[];}catch(e){}
         _histItems=items;
         const f=(filter||"").toLowerCase();
-        const vis=items.filter(it=>!f||(it.prompt+" "+it.mode+" "+(it.video||"")).toLowerCase().includes(f));
+        const vis=items.filter(it=>!f||(it.prompt+" "+fallbackMode(it.mode)+" "+(it.video||"")).toLowerCase().includes(f));
         if(!vis.length){
           const empty=mk("div",{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:"8px",paddingTop:"30px",color:C.muted,fontSize:"12px",textAlign:"center"});
           const emptyTxt=mk("div");tx(emptyTxt,f?"No results found":"No history yet. Generate something to see it here.");
@@ -3079,7 +3282,7 @@ function persist(){
           const rowMain=mk("div",{flex:"1",minWidth:"0",display:"flex",flexDirection:"column",gap:"2px"});
           const rowPrompt=mk("div",{fontSize:"11.5px",color:C.text,lineHeight:"1.4",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontWeight:isActive?"600":"400"});
           tx(rowPrompt,it.prompt&&it.prompt.trim()?it.prompt.trim():"(no prompt)");
-          const rowTime=mk("div",{fontSize:"9px",color:C.muted});tx(rowTime,`${_fmtTime(it.timestamp)} - ${it.mode||""}`);
+          const rowTime=mk("div",{fontSize:"9px",color:C.muted});tx(rowTime,`${_fmtTime(it.timestamp)} - ${it.mode?fallbackMode(it.mode):""}`);
           rowMain.append(rowPrompt,rowTime);
           const mmeta=_histModeMeta(it.mode);
           const mic=_mkHistIcon(mmeta,24);
@@ -3119,7 +3322,7 @@ function persist(){
         display:"none",flexDirection:"column",padding:"16px",boxSizing:"border-box",zIndex:"50",
         borderRadius:"8px",overflow:"hidden",opacity:"0",transition:"opacity .22s ease",transform:"translateY(6px)",
       });
-      const _LIB_MODE_LBL={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio Drive",keyframes:"Keyframes",extend:"Extend",chain:"Chain",mask:"Mask",image:"Image"};
+      const _LIB_MODE_LBL={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio Drive",mask:"Mask",image:"Image",charsheet:"Character Sheet"};
       const libHdr=mk("div",{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"12px"});
       const libTitle=mk("div",{fontSize:"13px",fontWeight:"700",letterSpacing:".06em",textTransform:"uppercase",color:C.text});
       tx(libTitle,"Library");
@@ -3255,7 +3458,7 @@ function persist(){
       const lbTimeLbl=mk("span",{fontSize:"9px",color:C.muted});tx(lbTimeLbl,"time ·");
       const lbTimeVal=mk("span",{fontSize:"9px",color:C.text,fontWeight:"600"});tx(lbTimeVal,"?");
       lbTimeWrap.append(lbTimeIco,lbTimeLbl,lbTimeVal);
-      const lbUseDD=DD(["Use in...","R2V reference video","Extend source video"],"Use in...",v=>{
+      const lbUseDD=DD(["Use in...","R2V reference video"],"Use in...",v=>{
         lbUseDD.set("Use in...");
         if(v==="Use in...") return;
         _libUseIn(v);
@@ -3381,20 +3584,18 @@ function persist(){
       };
       const _libUseIn=async(target)=>{
         if(!_libCur) return;
-        if(target!=="R2V reference video"&&target!=="Extend source video") return;
+        if(target!=="R2V reference video") return;
         try{
+          _switchMode("r2v");
+          if(S.mode!=="r2v"){ showError("Wait for the current upload or build to finish, then try again."); return; }
+          if(S.refVideos.length>=3){ showError("R2V supports up to 3 reference videos. Remove one first."); return; }
           const stage=await fetch("/h3one/stage_input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:_libCur.filename,subfolder:_libCur.subfolder||""})});
           const sd=await stage.json();
           if(!sd.ok) throw new Error(sd.error||"Could not copy the video to the input folder");
-          if(target==="R2V reference video"){
-            if(S.refVideos.length>=3){ showError("R2V supports up to 3 reference videos. Remove one first."); return; }
-            S.refVideos.push({name:sd.name,useAudio:false});
-            _switchMode("r2v");
-          }else if(target==="Extend source video"){
-            S.extendVideo=sd.name;
-            _switchMode("extend");
-            exSlot._restorePreview(sd.name);
-          }
+          if(S.refVideos.length>=3){ showError("R2V supports up to 3 reference videos. Remove one first."); return; }
+          S.refVideos.push({name:sd.name,useAudio:false});
+          persist();
+          _renderRefs();
           lbVideo.pause();lbVideo.src="";libLightbox.style.display="none";
           _libExitSel();
           closeOverlayFade(libraryOverlay);
@@ -3460,7 +3661,6 @@ function persist(){
               _libOpen(item);
             }
           };
-          attachOutputContextMenu(card,item,{isVideo:!isImg,onExtend:_stageVideoForExtend});
           card.onmouseenter=()=>card.style.borderColor=C.lime;
           card.onmouseleave=()=>card.style.borderColor=C.border;
           libGrid.appendChild(card);
@@ -3489,7 +3689,7 @@ function persist(){
           const hit=(d.items||[]).find(it=>it.media_key&&it.media_key===_lbKey);
           if(hit){
             if(hit.seed!==undefined&&hit.seed!==null){ _seedByFile[_lbKey]=hit.seed; tx(lbSeedVal,String(hit.seed)); }
-            if(hit.mode){ tx(lbModeVal,_LIB_MODE_LBL[hit.mode]||hit.mode); }
+            if(hit.mode){ const _lm=fallbackMode(hit.mode); tx(lbModeVal,_LIB_MODE_LBL[_lm]||_lm); }
             if(hit.gen_time){ _genTimeByFile[_lbKey]=hit.gen_time; tx(lbTimeVal,fmtDur(hit.gen_time)); }
             if(hit.prompt&&hit.prompt.trim()){
               tx(lbPromptBox,hit.prompt);
@@ -4179,8 +4379,8 @@ function persist(){
       const pCharsEl=mk("div",{fontSize:"9px",color:C.dim,alignSelf:"flex-end",marginTop:"3px"});
       const _updChars=()=>{ tx(pCharsEl, `${promptTA.value.length} chars`); };
       promptTA.oninput=()=>{S.prompt=promptTA.value;persist();_updChars();};
-      const _setPrompt=(t)=>{ S.prompt=t; promptTA.value=t; persist(); _updChars(); if(S.mode==="chain"&&S.chainClips.length){ S.chainClips[0].prompt=t; chainArea._render(); } };
-      const _updPromptPh=()=>{ promptTA.placeholder=promptPlaceholder(S.mode,S.imgSub); };
+      const _setPrompt=(t)=>{ S.prompt=t; promptTA.value=t; persist(); _updChars(); };
+      const _updPromptPh=()=>{ promptTA.placeholder=promptPlaceholder(S.mode,S.imgSub,_imgEngine()); };
       _updPromptPh();
       if(!self.__promptLinkHooked){
         self.__promptLinkHooked=true;
@@ -4222,10 +4422,10 @@ function persist(){
       const _renderDiscover=async()=>{
         discBody.innerHTML="";
         try{const r=await fetch("/h3one/config");const d=await r.json();_discTmpl=d.prompt_templates||{};_discCustom=d.custom_presets||{};}catch(e){_discTmpl={};_discCustom={};}
-        const t=_discTmpl[S.mode]||{presets:[]};
+        const t=_discTmpl[S.mode==="image"&&_imgEngine()==="h3i"?"image_h3i":S.mode]||{presets:[]};
         const builtin=(t.presets||[]).filter(p=>!p.builtin_hidden);
         const note=mk("div",{fontSize:"9px",color:C.muted,lineHeight:"1.5",marginBottom:"2px"});
-        tx(note,"Presets insert a complete structured H3 prompt. Your own plain text also works - it is wrapped with the required fields automatically when you generate, so you can type anything.");
+        tx(note,S.mode==="image"&&_imgEngine()==="h3i"?"Presets insert a ready caption you can edit. Your own plain text works as it is.":"Presets insert a complete structured H3 prompt. Your own plain text also works - it is wrapped with the required fields automatically when you generate, so you can type anything.");
         discBody.appendChild(note);
 
         // -- save new preset --
@@ -4312,7 +4512,7 @@ function persist(){
 
         // -- custom presets (all modes, labeled) --
         const allCustom=[];
-        const MODE_LABELS={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio Drive",keyframes:"Keyframes",extend:"Extend",chain:"Chain",mask:"Mask",charsheet:"Character Sheet"};
+        const MODE_LABELS={t2v:"T2V",i2v:"I2V",r2v:"R2V",audio_drive:"Audio Drive",mask:"Mask",charsheet:"Character Sheet"};
         Object.keys(_discCustom||{}).forEach(mode=>{
           (Array.isArray(_discCustom[mode])?_discCustom[mode]:[]).forEach(pr=>{
             allCustom.push({name:pr.name,prompt:pr.prompt,mode});
@@ -4361,13 +4561,21 @@ function persist(){
           const row=mk("div",{background:C.bg1,border:`1px solid ${C.border}`,borderRadius:"8px",padding:"8px 10px",display:"flex",alignItems:"center",gap:"8px"});
           const name=mk("div",{flex:"1",minWidth:"0",fontSize:"11px",color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"});
           tx(name,pr.name);
+          let nameCol=name;
+          if(typeof pr.note==="string"&&pr.note.trim()){
+            const note=mk("div",{fontSize:"9px",color:C.muted,lineHeight:"1.35",whiteSpace:"normal"});
+            tx(note,pr.note);
+            nameCol=mk("div",{flex:"1",minWidth:"0",display:"flex",flexDirection:"column",gap:"2px"});
+            name.style.flex="none";
+            nameCol.append(name,note);
+          }
           const use=mk("button",{background:C.lime,color:"#111",border:"none",borderRadius:"6px",padding:"4px 10px",fontSize:"9px",fontWeight:"700",cursor:"pointer",outline:"none"});
           tx(use,"Use");
           use.onclick=()=>{ _setPrompt(pr.prompt); discClose.onclick(); };
           const cpy=mk("button",{background:"transparent",border:`1px solid ${C.borderH}`,borderRadius:"6px",padding:"4px 10px",fontSize:"9px",fontWeight:"700",color:C.muted,cursor:"pointer",outline:"none"});
           tx(cpy,"Copy");
           cpy.onclick=async()=>{ const ok=await h3Copy(pr.prompt); tx(cpy,ok?"Copied":"Failed"); setTimeout(()=>tx(cpy,"Copy"),1500); };
-          row.append(name,use,cpy);
+          row.append(nameCol,use,cpy);
           discBody.appendChild(row);
         });
       };
@@ -4384,17 +4592,13 @@ function persist(){
       const modeArea=mk("div",{display:"flex",flexDirection:"column",gap:"8px"});
 
       const i2vArea=mk("div",{display:"flex",gap:"10px"});
-      const kfArea=mk("div",{display:"flex",flexDirection:"column",gap:"6px"});
       const refArea=mk("div",{display:"flex",flexDirection:"column",gap:"8px"});
-      const chainArea=mk("div",{display:"flex",flexDirection:"column",gap:"6px"});
       const adArea=mk("div",{display:"flex",gap:"10px"});
-      const exArea=mk("div",{display:"flex",flexDirection:"column",gap:"6px"});
       const maskArea=mk("div",{display:"flex",flexDirection:"column",gap:"8px"});
       const imgArea=mk("div",{display:"flex",flexDirection:"column",gap:"8px"});
-      const chsArea=mk("div",{display:"flex",flexDirection:"column",gap:"8px"});
 
       const _clearSections=()=>{
-        [i2vArea,kfArea,refArea,chainArea,adArea,exArea,maskArea,imgArea,chsArea].forEach(a=>a.style.display="none");
+        [i2vArea,refArea,adArea,maskArea,imgArea].forEach(a=>a.style.display="none");
       };
 
       // -- Image mode (H3 Studio still images) --------------------------------
@@ -4418,17 +4622,38 @@ function persist(){
         "lightx_v01_ref2v_er_sde_4_pruned":"minimax_h3_ref2v_lightx2v_turbo_4step_v0.1_resized_avg_rank_20_bf16.safetensors",
         "lightx_v01_ref2v_sa_solver_4_pruned":"minimax_h3_ref2v_lightx2v_turbo_4step_v0.1_resized_avg_rank_20_bf16.safetensors",
       };
-      const _imgModeKey={t2i:"Text to Image",edit:"Image Edit",refmix:"Reference Mix"};
+      const _imgModeKey={t2i:"Text to Image",edit:"Image Edit",refmix:"Reference Mix",sheet:"Character sheet"};
+      const _SHEET_TIP="Character sheet: 1 to 9 pictures of one character become one turnaround sheet with front, three-quarter, side and back views and two face close-ups. About 1 minute at 4 MP. Needs the H3-Image engine.";
+      const _imgSubItems=()=>{
+        const ok=h3ImageSubAvailable("sheet",_imgEngine());
+        const why=ok?"":(h3ImageSheetNote(_imgEngineAvail(),S.imgEngine)||_SHEET_TIP);
+        return ["Text to Image","Image Edit","Reference Mix",{label:_imgModeKey.sheet,value:_imgModeKey.sheet,hint:ok?_SHEET_TIP:why,disabled:!ok}];
+      };
+      const _imgRefList=()=>S.imgSub==="sheet"?S.sheetRefs:S.imgRefs;
       const imgSubRow=mk("div",{display:"flex",flexDirection:"column",gap:"3px"});
       const imgSubCapRow=mk("div",{display:"flex",alignItems:"center",gap:"4px"});
       const imgSubCap=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em"});
       tx(imgSubCap,"Image mode");
-      imgSubCapRow.append(imgSubCap,infoIcon("Text to Image: prompt only, no references.\nImage Edit: one source image is the canvas, the prompt describes the edits.\nReference Mix: up to 9 reference images, each can own identity, pose, style, composition and more. Describe them in the prompt with @Image1, @Image2..."));
-      const imgSubDD=DD(["Text to Image","Image Edit","Reference Mix"],_imgModeKey[S.imgSub]||"Text to Image",v=>{
+      imgSubCapRow.append(imgSubCap,infoIcon("Text to Image: prompt only, no references.\nImage Edit: one source image is the canvas, the prompt describes the edits.\nReference Mix: up to 9 reference images, each can own identity, pose, style, composition and more. Describe them in the prompt with @Image1, @Image2... (H3-Image: <Picture 1>, <Picture 2>...)\nCharacter sheet (H3-Image only): 1 to 9 pictures of one character become a turnaround sheet with four full-body views and two face close-ups."));
+      const imgSubDD=DD(_imgSubItems(),_imgModeKey[S.imgSub]||"Text to Image",v=>{
         S.imgSub=Object.keys(_imgModeKey).find(k=>_imgModeKey[k]===v)||"t2i";
-        persist();_renderImgRefs();_updPromptPh();
+        persist();_syncImgEngine();
       });
-      imgSubRow.append(imgSubCapRow,imgSubDD.el);
+      const imgSubNote=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5",display:"none"});
+      imgSubRow.append(imgSubCapRow,imgSubDD.el,imgSubNote);
+      const _ENG_LABELS={h3i:"H3-Image (recommended)",studio:"H3 Studio"};
+      const imgEngRow=mk("div",{display:"flex",flexDirection:"column",gap:"3px"});
+      const imgEngCapRow=mk("div",{display:"flex",alignItems:"center",gap:"4px"});
+      const imgEngCap=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em"});
+      tx(imgEngCap,"Engine");
+      imgEngCapRow.append(imgEngCap,infoIcon("H3-Image: the MiniMax H3-Image model through a native ComfyUI node. Sharp stills up to 16 MP in 6 steps. Needs ComfyUI 0.45 or newer and the two H3-Image files.\nH3 Studio: the H3 video model through the H3 Studio pack, up to 4 MP."));
+      const imgEngDD=DD([_ENG_LABELS.h3i,_ENG_LABELS.studio],_ENG_LABELS[_imgEngine()],v=>{
+        S.imgEngine=h3ImageEnginePref(S.imgEngine,v===_ENG_LABELS.h3i?"h3i":"studio",_imgEngineAvail());
+        if(S.imgSub==="sheet"&&S.imgEngine==="studio") S.imgSub="refmix";
+        persist();_syncImgEngine();
+      });
+      const imgEngNote=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5",display:"none"});
+      imgEngRow.append(imgEngCapRow,imgEngDD.el,imgEngNote);
       const imgGeomRow=mk("div",{display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap"});
       const _aspectItems=Object.keys(IMG_ASPECTS).map(k=>({label:`${imgAspectName(k)} (${k})`,value:k})).concat([{label:"Custom",value:"Custom"}]);
       const _aspectSel=S.imgAspect==="Custom"?"Custom":`${imgAspectName(S.imgAspect)} (${S.imgAspect})`;
@@ -4449,7 +4674,7 @@ function persist(){
       const imgX=mk("div",{fontSize:"10px",color:C.muted,flexShrink:"0"});tx(imgX,"x");
       imgCustom.append(imgCW,imgX,imgCH,mk("div",{fontSize:"9px",color:C.muted}, {textContent:"px (custom)"}));
       const _updImgCustom=()=>{
-        const custom=S.imgAspect==="Custom";
+        const custom=S.imgAspect==="Custom"&&_imgEngine()!=="h3i";
         imgCustom.style.display=custom?"flex":"none";
         imgMPNI._inp.disabled=false;
         imgMPNI.style.opacity="";
@@ -4472,6 +4697,51 @@ function persist(){
       imgGeomRow.append(imgAspectDD.el,imgMPNI,imgMPLbl);
       imgSubRow.appendChild(imgGeomRow);
       imgSubRow.appendChild(imgCustom);
+      const _H3MP_LABELS={1:"1 MP",2:"2 MP",4:"4 MP (default)",8:"8 MP (slower, needs more VRAM)",16:"16 MP (slowest, may run out of memory on a 16 GB card)"};
+      const _H3_ASPECT_KEYS=Object.keys(IMG_ASPECTS);
+      const _h3AspectLabel=k=>`${imgAspectName(k)} (${k})`;
+      const _h3Ratio=()=>{
+        if(S.imgSub==="sheet") return {ratio:H3I_SHEET_RATIO,known:true};
+        if(S.imgSub!=="edit") return {ratio:IMG_ASPECT_RATIOS[S.imgH3Aspect]||1,known:true};
+        const sz=S.imgEditSrc&&S.imgRefsSize[S.imgEditSrc];
+        const known=!!(sz&&sz.width>0&&sz.height>0);
+        return {ratio:known?sz.width/sz.height:1,known};
+      };
+      const _h3Plan=()=>{
+        const r=_h3Ratio();
+        return Object.assign(h3ImageCanvas(r.ratio,S.imgH3MP),{known:r.known});
+      };
+      const imgH3Box=mk("div",{display:"none",flexDirection:"column",gap:"6px"});
+      const imgH3AspectDD=DD(_H3_ASPECT_KEYS.map(_h3AspectLabel),_h3AspectLabel(S.imgH3Aspect),v=>{
+        S.imgH3Aspect=_H3_ASPECT_KEYS.find(k=>_h3AspectLabel(k)===v)||"1:1";
+        persist();_updH3Size();
+      });
+      const imgH3MPCap=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em",marginTop:"3px"});
+      tx(imgH3MPCap,"Megapixels");
+      const imgH3MPDD=DD(H3I_MPS.map(m=>_H3MP_LABELS[m]),_H3MP_LABELS[S.imgH3MP],v=>{
+        S.imgH3MP=h3ImageMP(H3I_MPS.find(m=>_H3MP_LABELS[m]===v));
+        persist();_updH3Size();
+      });
+      const imgH3SizeLbl=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5"});
+      imgH3Box.append(imgH3AspectDD.el,imgH3MPCap,imgH3MPDD.el,imgH3SizeLbl);
+      const _updH3Size=()=>{
+        const p=_h3Plan();
+        if(S.imgSub==="edit") tx(imgH3SizeLbl,p.known?`Output about ${p.width}x${p.height}, the shape of the source image.`:"The output keeps the shape of the source image.");
+        else if(S.imgSub==="sheet") tx(imgH3SizeLbl,`Sheet ${p.width}x${p.height}, shape 3:2.`);
+        else tx(imgH3SizeLbl,`Output ${p.width}x${p.height}.`);
+        tx(imgH3MPCap,S.imgSub==="edit"?"Megapixels (follows the source shape)":"Megapixels");
+      };
+      imgSubRow.appendChild(imgH3Box);
+      const _SHEET_STYLES=[
+        {label:"Reference style",value:"ref",title:"Keep the art style of your first reference image"},
+        {label:"Photoreal",value:"real",title:"Render photoreal studio photographs, ignoring the reference art style"},
+      ];
+      const imgSheetBox=mk("div",{display:"none",flexDirection:"column",gap:"3px"});
+      const imgSheetCap=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em",marginTop:"3px"});
+      tx(imgSheetCap,"Style");
+      const imgSheetStyleDD=DD(_SHEET_STYLES,S.sheetStyle==="real"?_SHEET_STYLES[1]:_SHEET_STYLES[0],v=>{S.sheetStyle=v==="real"?"real":"ref";persist();});
+      imgSheetBox.append(imgSheetCap,imgSheetStyleDD.el);
+      imgSubRow.appendChild(imgSheetBox);
       const imgProfRow=mk("div",{display:"flex",flexDirection:"column",gap:"3px"});
       const imgProfCapRow=mk("div",{display:"flex",alignItems:"center",gap:"4px"});
       const imgProfCap=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em"});
@@ -4486,7 +4756,17 @@ function persist(){
         if(_syncImgAdvRef) _syncImgAdvRef();
       });
       imgProfRow.append(imgProfCapRow,imgProfDD.el);
-      imgArea.append(imgSubRow,imgProfRow);
+      const imgH3Fixed=mk("div",{display:"none",flexDirection:"column",gap:"3px"});
+      const imgH3FixedCapRow=mk("div",{display:"flex",alignItems:"center",gap:"4px"});
+      const imgH3FixedCap=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em"});
+      tx(imgH3FixedCap,"Sampling");
+      imgH3FixedCapRow.append(imgH3FixedCap,infoIcon("H3-Image is distilled for 6 steps with no CFG, so there is no negative prompt and no steps, sampler or scheduler to set."));
+      const imgH3FixedField=mk("div",{background:C.bg3,border:`1px solid ${C.border}`,borderRadius:"7px",padding:"0 8px",height:"28px",display:"flex",alignItems:"center",boxSizing:"border-box",fontSize:"11px",color:C.muted});
+      tx(imgH3FixedField,"6 steps, euler, simple (fixed)");
+      const imgH3FixedHint=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5"});
+      tx(imgH3FixedHint,"No negative prompt and no CFG with H3-Image. LoRAs below must be H3-Image LoRAs, video LoRAs do not fit.");
+      imgH3Fixed.append(imgH3FixedCapRow,imgH3FixedField,imgH3FixedHint);
+      imgArea.append(imgEngRow,imgSubRow,imgProfRow,imgH3Fixed);
       const imgRefsBox=mk("div",{display:"flex",flexDirection:"column",gap:"6px"});
       imgArea.appendChild(imgRefsBox);
       let _imgRefUploadsPending=0;
@@ -4496,7 +4776,8 @@ function persist(){
         if(sub==="t2i") return;
         const isEdit=sub==="edit";
         const maxRefs=isEdit?1:9;
-        const capLbl=isEdit?"Source image":("Reference images ("+S.imgRefs.length+"/"+maxRefs+(_imgRefUploadsPending?", uploading":"")+")");
+        const refList=_imgRefList();
+        const capLbl=isEdit?"Source image":((sub==="sheet"?"Character pictures (":"Reference images (")+refList.length+"/"+maxRefs+(_imgRefUploadsPending?", uploading":"")+")");
         const capE=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em"});
         tx(capE,capLbl);
         imgRefsBox.appendChild(capE);
@@ -4511,40 +4792,41 @@ function persist(){
               _updImgCustom();
               persist();
             }
+            _updH3Size();
           },true);
           const card=mk("div",{display:"flex",flexDirection:"column",gap:"3px",alignItems:"center"});
           card.appendChild(slot.el);
           row.appendChild(card);
           if(name) slot._restorePreview(name);
         } else {
-          S.imgRefs.slice(0,maxRefs).forEach((name,idx)=>{
-            const slot=ImgSlot(false,n=>{const current=S.imgRefs.indexOf(name);if(current<0)return;if(n===null)S.imgRefs.splice(current,1);else S.imgRefs[current]=n;persist();_renderImgRefs();},(name,size)=>{
+          refList.slice(0,maxRefs).forEach((name,idx)=>{
+            const slot=ImgSlot(false,n=>{const current=refList.indexOf(name);if(current<0)return;if(n===null)refList.splice(current,1);else refList[current]=n;persist();_renderImgRefs();},(name,size)=>{
               if(name&&size){ S.imgRefsSize[name]=size; persist(); }
             },true);
             const card=mk("div",{display:"flex",flexDirection:"column",gap:"3px",alignItems:"center"});
             const num=mk("div",{fontSize:"8px",fontWeight:"700",color:C.muted});
-            tx(num,`@Image${idx+1}`);
+            tx(num,_imgEngine()==="h3i"?`<Picture ${idx+1}>`:`@Image${idx+1}`);
             card.appendChild(num);
             card.appendChild(slot.el);
             row.appendChild(card);
             if(name) slot._restorePreview(name);
           });
         }
-        if(sub==="refmix"&&!_imgRefUploadsPending&&S.imgRefs.length<9){
+        if(sub!=="edit"&&!_imgRefUploadsPending&&refList.length<9){
           const addImg=mk("div",{width:"72px",height:"72px",borderRadius:"12px",border:"1.5px dashed rgba(90,168,255,.4)",background:"rgba(90,168,255,.05)",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:"rgba(90,168,255,.8)",fontSize:"18px",fontWeight:"700",flexShrink:"0"});
           tx(addImg,"+");
           const upImg=mk("input",{display:"none"},{type:"file",accept:IMAGE_FILE_EXTS.join(",")});
           row.append(addImg,upImg);
           addImg.onclick=()=>{
-            if(_imgRefUploadsPending||S.imgRefs.length>=9) return;
+            if(_imgRefUploadsPending||refList.length>=9) return;
             upImg.value="";
             upImg.onchange=async()=>{
               const file=upImg.files[0];
-              if(!file||!_fileMatches(file,IMAGE_FILE_EXTS)||_imgRefUploadsPending||S.imgRefs.length>=9) return;
+              if(!file||!_fileMatches(file,IMAGE_FILE_EXTS)||_imgRefUploadsPending||refList.length>=9) return;
               _imgRefUploadsPending++;_renderImgRefs();
               try{
                 const _nm=await _uploadImage(file);
-                if(S.imgRefs.length<9){S.imgRefs.push(_nm);const _sz=await _captureFileSize(file);if(_sz)S.imgRefsSize[_nm]=_sz;persist();}
+                if(refList.length<9){refList.push(_nm);const _sz=await _captureFileSize(file);if(_sz)S.imgRefsSize[_nm]=_sz;persist();}
               }catch(e){
                 console.warn(e);
                 if(_h3ShowError)_h3ShowError("Image upload failed: "+fmtErr(e));
@@ -4555,17 +4837,60 @@ function persist(){
           };
         }
         imgRefsBox.appendChild(row);
-        if(sub==="refmix"){
+        if(sub==="sheet"){
           const hint=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5"});
-          tx(hint,"Each image can own a part of the result - identity, pose, outfit, style, composition, lighting. Describe them in the prompt as @Image1, @Image2...");
+          tx(hint,"All pictures show one character. Describe the character and outfit in the prompt, the sheet layout is added for you. The first picture sets the style.");
+          imgRefsBox.appendChild(hint);
+        } else if(sub==="refmix"){
+          const hint=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5"});
+          tx(hint,_imgEngine()==="h3i"?"Each image can bring identity, pose, outfit, style or light. Name them in the prompt as <Picture 1>, <Picture 2>...":"Each image can own a part of the result - identity, pose, outfit, style, composition, lighting. Describe them in the prompt as @Image1, @Image2...");
           imgRefsBox.appendChild(hint);
         } else {
           const hint=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5"});
-          tx(hint,"The source image is the canvas - the output size follows the source image automatically. The prompt describes what changes.");
+          tx(hint,_imgEngine()==="h3i"?"The source image is <Picture 1>. The output keeps its shape at the chosen megapixels. The prompt describes what changes.":"The source image is the canvas - the output size follows the source image automatically. The prompt describes what changes.");
           imgRefsBox.appendChild(hint);
         }
       };
       imgArea._render=_renderImgRefs;
+      const _syncImgEngine=()=>{
+        const avail=_imgEngineAvail();
+        if(_applyLoraKeyFn) _applyLoraKeyFn();
+        const eng=_imgEngine();
+        const h3=eng==="h3i";
+        imgEngDD.set(_ENG_LABELS[eng]);
+        imgEngDD.updateItems(avail.available?[_ENG_LABELS.h3i,_ENG_LABELS.studio]:[_ENG_LABELS.studio]);
+        imgSubDD.updateItems(_imgSubItems());
+        imgSubDD.set(_imgModeKey[S.imgSub]||"Text to Image");
+        const subNote=(S.imgSub==="sheet"&&!h3ImageSubAvailable("sheet",eng))?(avail.available?h3ImageSheetNote(avail,S.imgEngine):_SHEET_TIP):"";
+        tx(imgSubNote,subNote);
+        imgSubNote.style.display=subNote?"block":"none";
+        imgSheetBox.style.display=S.imgSub==="sheet"?"flex":"none";
+        imgSheetStyleDD.set(S.sheetStyle==="real"?_SHEET_STYLES[1]:_SHEET_STYLES[0]);
+        const note=(_imgDetectDone||_imgProbeFailed)?h3ImageNote(avail):"";
+        tx(imgEngNote,note);
+        imgEngNote.style.display=note?"block":"none";
+        imgProfRow.style.display=h3?"none":"flex";
+        imgH3Fixed.style.display=h3?"flex":"none";
+        imgGeomRow.style.display=h3?"none":"flex";
+        imgH3Box.style.display=h3?"flex":"none";
+        imgH3AspectDD.el.style.display=(S.imgSub==="edit"||S.imgSub==="sheet")?"none":"";
+        imgH3AspectDD.set(_h3AspectLabel(S.imgH3Aspect));
+        imgH3MPDD.set(_H3MP_LABELS[S.imgH3MP]);
+        _updH3Size();
+        _updImgCustom();
+        if(S.mode==="image"){
+          modeTitle.textContent=h3?"Image (H3-Image)":"Image (H3 Studio)";
+          tx(modeDesc,h3?"Sharp stills up to 16 MP with MiniMax H3-Image. Text to image, edit an image, mix references, or make a character sheet.":MODE_DESC.image);
+        }
+        _renderImgRefs();
+        const _sheetBlocked=S.imgSub==="sheet"&&!h3ImageSubAvailable("sheet",eng);
+        [imgProfRow,imgH3Fixed,imgGeomRow,imgH3Box,imgSheetBox].forEach(e=>{ if(_sheetBlocked) e.style.display="none"; });
+        imgRefsBox.style.display=_sheetBlocked?"none":"flex";
+        _updPromptPh();
+        if(_syncImgAdvRef) _syncImgAdvRef();
+        if(_updRecipeFn){ try{ _updRecipeFn(); }catch(e){} }
+      };
+      _syncImgEngineFn=_syncImgEngine;
 
       const _mkSlotCard=(labelTxt,slot)=>{
         const card=mk("div",{display:"flex",flexDirection:"column",gap:"3px",alignItems:"center"});
@@ -4601,14 +4926,7 @@ function persist(){
           const slot=ImgSlot(false,n=>{const current=S.refImages.indexOf(name);if(current<0)return;if(n===null)S.refImages.splice(current,1);else S.refImages[current]=n;persist();_renderRefs();},(nm,size)=>{if(nm&&size){S.refImageSizes[nm]=size;persist();}});
           const card=mk("div",{display:"flex",flexDirection:"column",gap:"3px",alignItems:"center"});
           card.appendChild(slot.el);
-          if(S.mode==="charsheet"){
-            const tag=mk("div",{fontSize:"7px",fontWeight:"700",color:C.lime,border:`1px solid rgba(var(--h3accent-rgb),.4)`,borderRadius:"4px",padding:"1px 6px",letterSpacing:".03em",whiteSpace:"nowrap"});
-            tx(tag,`Picture ${idx+1}`);
-            tag.title=`Reference image ${idx+1}. Refer to it as <Picture ${idx+1}> in your prompt.`;
-            card.appendChild(tag);
-          } else {
-            card.appendChild(_mkFitChip(`ref:${idx}`,`Reference ${idx+1}`));
-          }
+          card.appendChild(_mkFitChip(`ref:${idx}`,`Reference ${idx+1}`));
           imgRow.appendChild(card);
           if(name) slot._restorePreview(name);
         });
@@ -4619,7 +4937,7 @@ function persist(){
         imgRow.append(addImg,upImg);
         refArea.appendChild(imgRow);
         const imgHint=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5",marginTop:"2px"});
-        tx(imgHint,S.mode==="charsheet"?"These references define one character: the first image sets the style, the others contribute identity details (face, hair, outfit, props). Describe in your prompt what to keep and what to ignore.":"The video starts from the first image. The other images guide the subject's identity and style, they do not appear as scenes in the video.");
+        tx(imgHint,"The video starts from the first image. The other images guide the subject's identity and style, they do not appear as scenes in the video.");
         refArea.appendChild(imgHint);
         addImg.onclick=async()=>{
           if(_refImageUploadsPending||S.refImages.length>=9) return;
@@ -4649,7 +4967,6 @@ function persist(){
           upImg.click();
         };
         // simple remove: click slot preview removes? keep manual via re-render not needed; images removable via "clear" button row
-        if(S.mode==="charsheet") return;
         const isAudioDrive=S.mode==="audio_drive";
         if(isAudioDrive){
           const note=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5",marginTop:"2px"});
@@ -4765,59 +5082,10 @@ function persist(){
       };
       refArea._render=_renderRefs;
 
-      // Keyframes
-      const _renderKf=()=>{
-        kfArea.innerHTML="";
-        const hdr=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em"});
-        tx(hdr,`Keyframes (${S.kf.length})`);
-        kfArea.appendChild(hdr);
-        S.kf.forEach((k,idx)=>{
-          const row=mk("div",{display:"flex",alignItems:"center",gap:"8px"});
-          const slot=ImgSlot(false,n=>{k.img=n;persist();},(name,size)=>{ if(name&&size){ k.width=size.width; k.height=size.height; persist(); } else if(name===null){ k.width=null; k.height=null; persist(); } });
-          row.appendChild(slot.el);
-          if(k.img) slot._restorePreview(k.img);
-          const posCap=mk("div",{fontSize:"9px",color:C.muted});tx(posCap,"Frame");
-          const posNI=NI("",k.pos,1,9999,1,v=>{k.pos=Math.round(v);persist();},"64px");
-          posNI._inp.value=String(k.pos);
-          const rm=mk("button",{}, {type:"button",className:"h3-rmbtn",title:"Remove this keyframe","aria-label":"Remove this keyframe"});
-          tx(rm,"x");
-          if(!k.img) rm.style.display="none";
-          rm.onclick=()=>{ if(S.kf.length>1){ S.kf.splice(idx,1); persist(); _renderKf(); } };
-          row.append(posCap,posNI,rm);
-          row.appendChild(_mkFitChip(`kf:${idx}`,`Keyframe ${k.pos}`));
-          kfArea.appendChild(row);
-        });
-        const addRow=mk("div",{display:"flex",gap:"6px"});
-        const addKf=mk("button",{background:"transparent",border:`1px dashed rgba(var(--h3accent-rgb),.4)`,borderRadius:"6px",padding:"4px 12px",fontSize:"9px",fontWeight:"700",color:"rgba(var(--h3accent-rgb),.7)",cursor:"pointer",outline:"none"});
-        tx(addKf,"+ Add keyframe (max 32)");
-        addKf.onclick=()=>{ if(S.kf.length<32){ S.kf.push({img:null,pos:Math.min(9999, (S.kf.length+1)*62)}); persist(); _renderKf(); } };
-        addRow.appendChild(addKf);
-        kfArea.appendChild(addRow);
-      };
-      kfArea._render=_renderKf;
-
       // Audio drive slot
       const adSlot=MediaSlot("audio",n=>{S.audioFile=n;persist();});
       adArea.append(_mkSlotCard("Audio track",adSlot));
       if(S.audioFile) adSlot._restorePreview(S.audioFile);
-
-      // Extend video slot
-      const exSlot=MediaSlot("video",n=>{S.extendVideo=n;persist();},(name,size)=>_rememberFrameInfo(null,"extendVideoSize",size));
-      const exCardRow=mk("div",{display:"flex",alignItems:"flex-start"});
-      const exCard=_mkSlotCard("Video to extend",exSlot);
-      exCard.appendChild(_mkFitChip("src","Source video"));
-      exCardRow.appendChild(exCard);
-      const exOptsRow=mk("div",{display:"flex",alignItems:"center",gap:"8px",background:C.bg1,border:`1px solid ${C.border}`,borderRadius:"8px",padding:"6px 8px"});
-      const exOptsCapRow=mk("div",{display:"flex",alignItems:"center",gap:"4px",flexShrink:"0"});
-      const exOptsCap=mk("div",{fontSize:"9px",color:C.text});tx(exOptsCap,"Auto stage result");
-      const exOptsHint=mk("div",{fontSize:"8px",color:C.muted,marginLeft:"auto",flexShrink:"0"});
-      tx(exOptsHint,"Off keeps the same source every time");
-      const exToggle=MiniToggle(S.autoStage!==false,v=>{S.autoStage=v;persist();},"Send the finished extend back into the source slot so you can chain another extension. Turn off to always extend the same source video.");
-      exOptsCapRow.append(exOptsCap,infoIcon("On: the finished extend is put back into the Video to extend slot, so the next Generate keeps growing the clip.\nOff: the source stays as it is, so every run adds the same amount to the same starting video. Off keeps the length predictable."));
-      exOptsRow.append(exOptsCapRow,exOptsHint,exToggle.el);
-      exArea.append(exCardRow);
-      exArea.append(exOptsRow);
-      if(S.extendVideo) exSlot._restorePreview(S.extendVideo);
 
       // Masked video inpainting
       const maskSrcSlot=MediaSlot("video",n=>{
@@ -5334,121 +5602,13 @@ function persist(){
       if(S.maskVideo) maskSrcSlot._restorePreview(S.maskVideo);
       _renderMask();
 
-      // Chain clips
-      const _renderChain=()=>{
-        chainArea.innerHTML="";
-        const hdr=mk("div",{display:"flex",alignItems:"center",justifyContent:"space-between"});
-        const t=mk("div",{fontSize:"9px",fontWeight:"700",color:C.muted,textTransform:"uppercase",letterSpacing:".07em"});
-        tx(t,`Clips (${S.chainClips.length})`);
-        hdr.appendChild(t);
-        const presBtn=mk("button",{background:"transparent",border:`1px solid ${C.border}`,cursor:"pointer",padding:"2px 8px",color:C.muted,outline:"none",borderRadius:"5px",fontSize:"9px",fontWeight:"700"});
-        tx(presBtn,"Discover presets");
-        presBtn.onmouseenter=()=>{presBtn.style.color=C.lime;presBtn.style.borderColor=C.lime;};
-        presBtn.onmouseleave=()=>{presBtn.style.color=C.muted;presBtn.style.borderColor=C.border;};
-        presBtn.onclick=(e)=>{e.stopPropagation();_renderDiscover();openOverlay(discoverOverlay);};
-        hdr.appendChild(presBtn);
-        chainArea.appendChild(hdr);
-        S.chainClips.forEach((cl,idx)=>{
-          const row=mk("div",{background:C.bg1,border:`1px solid ${C.border}`,borderRadius:"8px",padding:"6px 8px",display:"flex",flexDirection:"column",gap:"4px"});
-          const head=mk("div",{display:"flex",alignItems:"center",gap:"8px"});
-          const num=mk("div",{fontSize:"10px",fontWeight:"700",color:C.lime,flexShrink:"0"});
-          tx(num,`Clip ${idx+1}`);
-          const durNI=NI("",cl.duration,1,30,0.5,v=>{cl.duration=v;persist();},"56px");
-          const durLbl=mk("div",{fontSize:"8px",color:C.muted,flexShrink:"0"});tx(durLbl,"sec");
-          const rm=mk("button",{marginLeft:"auto"}, {type:"button",className:"h3-rmbtn",title:"Remove this clip","aria-label":"Remove this clip"});
-          tx(rm,"x");
-          rm.onclick=()=>{ if(S.chainClips.length>1){ S.chainClips.splice(idx,1); persist(); _renderChain(); } };
-          head.append(num,durNI,durLbl,rm);
-          const ta=mk("textarea",{
-            background:C.bg2,border:`1px solid ${C.border}`,borderRadius:"6px",
-            color:C.text,fontSize:"11px",padding:"6px 8px",resize:"vertical",outline:"none",
-            fontFamily:"inherit",lineHeight:"1.5",width:"100%",boxSizing:"border-box",minHeight:"44px",
-          },{value:cl.prompt,placeholder:`Prompt for clip ${idx+1}`});
-          ta.onfocus=()=>ta.style.borderColor=C.lime;
-          ta.onblur=()=>ta.style.borderColor=C.border;
-          ta.oninput=()=>{cl.prompt=ta.value;persist();};
-          ta.addEventListener("wheel",e=>{ if(document.activeElement===ta) e.stopPropagation(); },{passive:true});
-          row.append(head,ta);
-          chainArea.appendChild(row);
-        });
-        const addCl=mk("button",{background:"transparent",border:`1px dashed rgba(var(--h3accent-rgb),.4)`,borderRadius:"6px",padding:"4px 12px",fontSize:"9px",fontWeight:"700",color:"rgba(var(--h3accent-rgb),.7)",cursor:"pointer",outline:"none",alignSelf:"flex-start"});
-        tx(addCl,"+ Add clip");
-        addCl.onclick=()=>{ S.chainClips.push({prompt:"",duration:S.duration}); persist(); _renderChain(); };
-        chainArea.appendChild(addCl);
-        const mcRow=mk("div",{display:"flex",alignItems:"center",gap:"8px",background:C.bg1,border:`1px solid ${C.border}`,borderRadius:"8px",padding:"6px 8px"});
-        const mcCapRow=mk("div",{display:"flex",alignItems:"center",gap:"4px"});
-        const mcCap=mk("div",{fontSize:"9px",color:C.text});tx(mcCap,"Context length (frames)");
-        mcCapRow.append(mcCap,infoIcon("How many frames of the previous clip's tail (motion + audio) are pinned as context for the next clip.\nOnly H3-native clip lengths are valid: 1, 5, 22, 39, 56, 73, 90, 107, 124, 141.\nDefault 22 frames (~1s at 24fps). Higher = tighter continuity but less freedom."));
-        const MC_GRID=[1,5,22,39,56,73,90,107,124,141];
-        const _snapMC=v=>{ v=Math.round(Number(v)||22); return MC_GRID.reduce((a,b)=>Math.abs(b-v)<Math.abs(a-v)?b:a,22); };
-        S.mcLength=_snapMC(S.mcLength);
-        const mcDD=DD(MC_GRID.map(String),String(S.mcLength),v=>{S.mcLength=parseInt(v)||22;persist();});
-        mcRow.append(mcCapRow,mcDD.el);
-        chainArea.appendChild(mcRow);
-        const hint=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5"});
-        tx(hint,"Clips run sequentially in one queue entry. Each clip pins the previous clip's tail (motion + audio). Keep the same resolution across clips - the latent path cannot resize.");
-        chainArea.appendChild(hint);
-      };
-      chainArea._render=_renderChain;
-
-      // -- Character Sheet mode -----------------------------------------------
-      const CHS_PANEL_LABELS=["6 panels (full turnaround)","4 panels (faster)"];
-      const CHS_STYLE_LABELS=[
-        {label:"Reference style",value:"ref",title:"Keep the art style of your first reference image"},
-        {label:"Photoreal",value:"real",title:"Render a photoreal live-action look, ignoring the reference art style"},
-      ];
-      const CHS_LORA_URL="https://huggingface.co/lightx2v/Minimax-h3-Turbo/blob/main/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors";
-      const chsPanelsDD=DD(CHS_PANEL_LABELS,S.chsPanels===4?CHS_PANEL_LABELS[1]:CHS_PANEL_LABELS[0],v=>{S.chsPanels=(v||"").startsWith("4")?4:6;persist();});
-      const chsStyleDD=DD(CHS_STYLE_LABELS,S.chsStyle==="real"?CHS_STYLE_LABELS[1]:CHS_STYLE_LABELS[0],v=>{S.chsStyle=v==="real"?"real":"ref";persist();});
-      const chsRow1=mk("div",{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"8px"});
-      const chsPanelsCell=mk("div",{display:"flex",flexDirection:"column",gap:"3px"});
-      const chsPanelsCap=mk("div",{fontSize:"10px",color:C.text});tx(chsPanelsCap,"Panels");
-      chsPanelsCell.append(chsPanelsCap,chsPanelsDD.el);
-      const chsStyleCell=mk("div",{display:"flex",flexDirection:"column",gap:"3px"});
-      const chsStyleCap=mk("div",{fontSize:"10px",color:C.text});tx(chsStyleCap,"Style");
-      chsStyleCell.append(chsStyleCap,chsStyleDD.el);
-      chsRow1.append(chsPanelsCell,chsStyleCell);
-      const chsHint=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.5"});
-      tx(chsHint,"One 5 second generation orbits a frozen character, then frames are pulled from it and stitched into the sheet. 6 panels is the full 360 degree turnaround; 4 panels is the faster 180 degree version for lower-VRAM GPUs. Duration is locked at 5 s because the panels are timed to it.");
-      const chsSaveRow=mk("div",{display:"flex",alignItems:"center",gap:"6px",cursor:"pointer",padding:"2px 4px",borderRadius:"5px",border:`1px solid ${S.chsSavePanels?C.lime:C.border}`,background:S.chsSavePanels?"rgba(var(--h3accent-rgb),.10)":"transparent",alignSelf:"flex-start",transition:"border-color .15s, background .15s"});
-      const chsSaveBox=mk("div",{width:"10px",height:"10px",borderRadius:"3px",border:`1px solid ${C.borderH}`,background:S.chsSavePanels?C.lime:C.bg2,transition:"background .15s",flexShrink:"0"});
-      const chsSaveLbl=mk("div",{fontSize:"8px",color:S.chsSavePanels?C.lime:C.muted,fontWeight:"700",letterSpacing:".02em",whiteSpace:"nowrap"});
-      tx(chsSaveLbl,"Save individual panels");
-      chsSaveRow.append(chsSaveBox,chsSaveLbl);
-      chsSaveRow.title="Also save each panel as its own PNG under one-node-minimax-h3/charsheet/panels. Off by default.";
-      const _syncChsSave=()=>{
-        chsSaveBox.style.background=S.chsSavePanels?C.lime:C.bg2;
-        chsSaveRow.style.borderColor=S.chsSavePanels?C.lime:C.border;
-        chsSaveLbl.style.color=S.chsSavePanels?C.lime:C.muted;
-      };
-      chsSaveRow.onclick=()=>{ S.chsSavePanels=!S.chsSavePanels; _syncChsSave(); persist(); };
-      const chsLoraWrap=mk("div",{fontSize:"8px",color:C.muted,lineHeight:"1.6"});
-      const chsLoraLead=mk("span",{fontWeight:"700",color:C.text});tx(chsLoraLead,"Recommended speed LoRA: ");
-      const chsLoraA=mk("a",{color:C.lime,fontWeight:"700",textDecoration:"none",borderBottom:`1px dashed rgba(var(--h3accent-rgb),.5)`,cursor:"pointer"},{href:CHS_LORA_URL,target:"_blank",rel:"noopener noreferrer"});
-      tx(chsLoraA,"ref2v turbo 4-step");
-      chsLoraA.onmouseenter=()=>{chsLoraA.style.color="#fff";};
-      chsLoraA.onmouseleave=()=>{chsLoraA.style.color=C.lime;};
-      const chsLoraTail=mk("span",{});tx(chsLoraTail," - add it as a LoRA at 0.75 strength.");
-      chsLoraWrap.append(chsLoraLead,chsLoraA,chsLoraTail);
-      chsArea.append(chsRow1,chsLoraWrap,chsSaveRow,chsHint);
-      const _renderChs=()=>{
-        chsPanelsDD.set(S.chsPanels===4?CHS_PANEL_LABELS[1]:CHS_PANEL_LABELS[0]);
-        chsStyleDD.set(S.chsStyle==="real"?CHS_STYLE_LABELS[1]:CHS_STYLE_LABELS[0]);
-        _syncChsSave();
-      };
-
       const _updateModeSections=()=>{
         _clearSections();
         modeCard.style.display=S.mode==="t2v"?"none":"";
-        promptCard.style.display=S.mode==="chain"?"none":"";
-        const chsLock=S.mode==="charsheet";
-        if(S.mode==="chain"||S.mode==="image"){
+        if(S.mode==="image"){
           durHalf.style.display="none";
           dfSep.style.display="none";
           framesLbl.style.display="none";
-        } else if(chsLock){
-          durFpsCell.style.display="none";
-          S.duration=5; durNI.setVal(5); S.fps=24;
         } else {
           durFpsCell.style.display="flex";
           durHalf.style.display="flex";
@@ -5471,12 +5631,8 @@ function persist(){
         if(S.mode==="i2v"){ modeHdr.style.display="flex"; modeTitle.textContent="Image to Video"; i2vArea.style.display="flex"; }
         else if(S.mode==="r2v"){ modeHdr.style.display="flex"; modeTitle.textContent="Reference to Video"; _renderRefs(); refArea.style.display="flex"; }
         else if(S.mode==="audio_drive"){ modeHdr.style.display="flex"; modeTitle.textContent="Audio Drive"; _renderRefs(); refArea.style.display="flex"; adArea.style.display="flex"; }
-        else if(S.mode==="keyframes"){ modeHdr.style.display="flex"; modeTitle.textContent="Custom Keyframes"; _renderKf(); kfArea.style.display="flex"; }
-        else if(S.mode==="extend"){ modeHdr.style.display="flex"; modeTitle.textContent="Extend Video"; exArea.style.display="flex"; }
-        else if(S.mode==="chain"){ modeHdr.style.display="flex"; modeTitle.textContent="Motion Context Chain"; _renderChain(); chainArea.style.display="flex"; }
         else if(S.mode==="mask"){ modeHdr.style.display="flex"; modeTitle.textContent="Mask Inpaint"; _renderMask(); maskArea.style.display="flex"; }
-        else if(S.mode=="image"){ modeHdr.style.display="flex"; modeTitle.textContent="Image (H3 Studio)"; _renderImgRefs(); imgArea.style.display="flex"; if(_syncImgAdvRef) _syncImgAdvRef(); }
-        else if(S.mode==="charsheet"){ modeHdr.style.display="flex"; modeTitle.textContent="Character Sheet"; _renderRefs(); refArea.style.display="flex"; _renderChs(); chsArea.style.display="flex"; }
+        else if(S.mode=="image"){ modeHdr.style.display="flex"; imgArea.style.display="flex"; _syncImgEngine(); }
         else { modeHdr.style.display="none"; modeTitle.textContent="Text to Video"; }
         if(typeof _syncLiveToggle==="function") _syncLiveToggle();
         if(_syncFitRowFn) _syncFitRowFn();
@@ -5503,14 +5659,6 @@ function persist(){
           base={width:w,height:h,label:`${w}x${h} (custom)`};
         } else {
           base=_resItems.find(r=>r.label===S.resolution)||_resItems[0]||{width:960,height:544,label:S.resolution};
-        }
-        if(S.resolution!=="Custom"&&S.mode!=="mask"&&S.mode==="extend"&&S.extendVideoSize&&_validSize(S.extendVideoSize)){
-          const p=_fitPrimary(S);
-          if(!p||p.mode!=="custom"){
-            const src=S.extendVideoSize;
-            const fit=fitResolutionToAspect(src.width,src.height,src.width,src.height);
-            return {width:fit.width,height:fit.height,label:`${fit.width}x${fit.height} (source)`};
-          }
         }
         if(S.resolution!=="Custom"&&S.mode!=="mask"){
           const p=_fitPrimary(S);
@@ -5823,19 +5971,41 @@ function persist(){
       imgAdvRow.append(imgAdvCap,_imgAdvField("Steps",imgAdvSteps),_imgAdvField("Sampler",imgAdvSampler.el),_imgAdvField("Scheduler",imgAdvSched.el));
       imgArea.appendChild(imgAdvRow);
       const _syncImgAdv=()=>{
-        imgAdvRow.style.display=(S.mode==="image"&&S.imgProfile==="custom")?"flex":"none";
+        imgAdvRow.style.display=(S.mode==="image"&&S.imgProfile==="custom"&&_imgEngine()==="studio")?"flex":"none";
         imgAdvSteps.setVal(S.steps);
       };
       _syncImgAdvRef=_syncImgAdv;
       const _saveModeState=()=>{
+        const _stk=h3ImageLoraStore(_loraKey,S.loras,{mode:(S.modeSettings.image||{}).loras,h3i:S.imgH3Loras});
+        S.imgH3Loras=_stk.h3i;
         S.modeSettings[S.mode]={
           prompt:S.prompt,steps:S.steps,quality:S.quality,resolution:S.resolution,duration:S.duration,
-          loras:JSON.parse(JSON.stringify(S.loras)),
+          loras:_loraKey==="h3i"?_stk.mode:JSON.parse(JSON.stringify(S.loras)),
           optSol:S.optSol,optSage:S.optSage,optKitchen:S.optKitchen,optSla:S.optSla,optH3Memory:S.optH3Memory,optSpectrum:S.optSpectrum,
           samplerName:S.samplerName,schedulerName:S.schedulerName,
         };
       };
+      const _applyLoraKey=()=>{
+        const want=h3ImageStackKey(S.mode,_imgEngine());
+        if(want===_loraKey) return;
+        const was=_loraKey;
+        _loraKey=want;
+        if(want==="h3i"){
+          S.loras=h3ImageLoraLoad("h3i",{h3i:S.imgH3Loras});
+        } else if(S.mode==="image"){
+          S.loras=h3ImageLoraLoad("main",{mode:(S.modeSettings.image||{}).loras});
+        } else if(!S.modeSettings[S.mode]&&was==="h3i"){
+          S.loras=h3LoraRows([]);
+        }
+        _renderLoras();
+        persist();
+      };
+      _applyLoraKeyFn=_applyLoraKey;
       const _restoreModeState=()=>{
+        _restoreModeStateBase();
+        _applyLoraKey();
+      };
+      const _restoreModeStateBase=()=>{
         const ms=S.modeSettings[S.mode];
         if(!ms) return;
         if(ms.prompt!==undefined){ S.prompt=ms.prompt; promptTA.value=ms.prompt; _updChars(); }
@@ -5886,24 +6056,8 @@ function persist(){
         S.modeSettings[S.mode]=ms0;
         const targetState=S.modeSettings[m];
         S.mode=m;
+        if(m==="image"&&!_imgDetectDone) _loadModels();
         if(!targetState){S.refImages=[];S.refVideos=[];S.refAudios=[];}
-        if(m==="charsheet"&&!targetState){
-          S.duration=5;
-          S.samplerName="euler";
-          S.schedulerName="linear_quadratic";
-          S.steps=25;
-          S.fps=24;
-          S.resolution="864x480 (0.4MP Speed)";
-          S.quality="native";
-          S.optSol=false;S.optSage=false;S.optKitchen=false;S.optSla=false;S.optH3Memory=false;S.optSpectrum=false;
-          if(samplerDD) samplerDD.set("euler");
-          if(schedDD) schedDD.set("linear_quadratic");
-          if(stepsNI) stepsNI._inp.value="25";
-          if(resDD) resDD.set("864x480 (0.4MP Speed)");
-          if(qualDD) qualDD.set("Native");
-          if(_syncOptChips) _syncOptChips();
-          _prefillCharSheetLora();
-        }
         _restoreModeState();
         persist();
         _updateTabs();
@@ -6352,7 +6506,7 @@ function persist(){
       };
       const _enterCompare=()=>{
         const isUpscaleCompare=!!(_upResult&&_upOrig&&_curItem&&_upResult.media_key===mediaKey(_curItem));
-        const imageMode=!isUpscaleCompare&&S.mode==="image"&&["edit","refmix"].includes(S.imgSub)&&_cmpImageRefs.length&&_isImageItem(_curItem);
+        const imageMode=!isUpscaleCompare&&S.mode==="image"&&["edit","refmix","sheet"].includes(S.imgSub)&&_cmpImageRefs.length&&_isImageItem(_curItem);
         let baseIsImage=false,genIsImage=false;
         if(imageMode){
           if(!_loadImageCompare()) return;
@@ -6565,7 +6719,7 @@ function persist(){
       _syncLiveToggle=()=>{
         const hidden=S.mode==="image";
         liveTogWrap.style.display=hidden?"none":"flex";
-        const blocked=(S.quality==="turbo"&&S.mode!=="chain"&&S.mode!=="image");
+        const blocked=(S.quality==="turbo"&&S.mode!=="image");
         if(blocked){
           liveTogBtn.classList.remove("on");
           liveTogBtn.style.opacity=".45";liveTogBtn.style.pointerEvents="none";
@@ -6634,7 +6788,7 @@ function persist(){
         _curItem=item;
         _syncOutActs();
         if(_cmpMode) _exitCompare();
-        const imageCompare=S.mode==="image"&&["edit","refmix"].includes(S.imgSub)&&_cmpImageRefs.length>0&&_isImageItem(item);
+        const imageCompare=S.mode==="image"&&["edit","refmix","sheet"].includes(S.imgSub)&&_cmpImageRefs.length>0&&_isImageItem(item);
         const upscaleCompare=!!(_upResult&&mediaKey(item)===_upResult.media_key);
         cmpBtn.style.display=imageCompare||upscaleCompare?"block":"none";
         cmpSourceSelect.style.display="none";
@@ -6671,21 +6825,6 @@ function persist(){
         }
         vidEl.muted=false;
         vidEl.play().catch(()=>{ vidEl.muted=true; vidEl.play().catch(()=>{}); });
-      };
-      const _stageVideoForExtend=async(item,selectMode=true)=>{
-        if(!item||item.kind==="image"||/\.(png|jpe?g|webp|bmp)$/i.test(item.filename||"")) return;
-        try{
-          const stage=await fetch("/h3one/stage_input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:item.filename,subfolder:item.subfolder||""})});
-          const sd=await stage.json();
-          if(!sd.ok) throw new Error(sd.error||"Could not copy the video to the input folder");
-          S.extendVideo=sd.name;
-          persist();
-          exSlot._restorePreview(sd.name);
-          if(libraryOverlay.style.display!=="none"){ libLightbox.style.display="none"; closeOverlayFade(libraryOverlay); }
-          if(selectMode) _switchMode("extend");
-        }catch(e){
-          showError("Could not send video to Extend: "+fmtErr(e));
-        }
       };
       const _favCurrent=async()=>{
         if(!_curItem) return;
@@ -6799,7 +6938,6 @@ function persist(){
           if(item.favorite) name.style.color=C.lime;
           card.append(v,name);
           card.onclick=()=>_showVideo(item);
-          attachOutputContextMenu(card,item,{isVideo:!isImg,onExtend:_stageVideoForExtend});
           card.onmouseenter=()=>card.style.borderColor=C.lime;
           card.onmouseleave=()=>card.style.borderColor=C.border;
           galleryBox.appendChild(card);
@@ -6950,7 +7088,7 @@ function persist(){
         const maskCrop=_effectiveMaskCropPlan();
         return {
           mode:S.mode,quality:S.quality,prompt:S.prompt,duration:S.duration,resolution:S.resolution,seed:S.seed,
-          autoStage:S.autoStage,imgLastW:S.imgLastW,imgLastH:S.imgLastH,
+          imgLastW:S.imgLastW,imgLastH:S.imgLastH,
           maskVideoSize:S.maskVideoSize?{width:S.maskVideoSize.width,height:S.maskVideoSize.height}:null,
           maskCrop,
         };
@@ -6975,13 +7113,12 @@ function persist(){
         _activeShownFiles.push(_soKey);
         const isTemp=item.type==="temp";
         if(!isTemp){
-          if(run.mode==="extend"&&!wasUpscale&&run.autoStage!==false) _stageVideoForExtend(item,false);
           fetch("/h3one/set_output",{method:"POST",headers:{"Content-Type":"application/json"},
             body:JSON.stringify({node_id:self.id,info:{filename:item.filename,subfolder:item.subfolder||"",type:item.type||"output"}})}).catch(()=>{});
           const histMode=wasUpscale?("Upscale "+S.upscaleFactor+"x ("+(wasUpscale==="upscale-rtx"?"RTX VSR":"SeedVR2")+")"):run.mode;
           const maskSource=run.maskVideoSize?`${run.maskVideoSize.width}x${run.maskVideoSize.height} source`:"source video";
           const maskCrop=run.maskCrop||{width:0,height:0,megapixels:.2};
-          const histRes=wasUpscale?(S.upscaleFactor+"x upscale"):(run.mode==="image"?(run.imgLastW+"x"+run.imgLastH):(run.mode==="mask"?`${maskSource}, mask-shaped ${Number(maskCrop.megapixels).toFixed(2)}MP crop`:run.resolution));
+          const histRes=wasUpscale?(S.upscaleFactor+"x upscale"):(run.mode==="image"?h3ImageSizeLabel(run.imgLastW,run.imgLastH):(run.mode==="mask"?`${maskSource}, mask-shaped ${Number(maskCrop.megapixels).toFixed(2)}MP crop`:run.resolution));
            fetch("/h3one/history",{method:"POST",headers:{"Content-Type":"application/json"},
              body:JSON.stringify({
                mode:histMode,quality:wasUpscale?"":run.quality,prompt:(run.prompt||"").slice(0,2000),duration:wasUpscale?0:run.duration,
@@ -7056,12 +7193,6 @@ function persist(){
       const _finalPrompt=(userText,tplKey)=>{
         let text=(userText||"").trim();
         if(!text) return "";
-        if(S.mode==="extend"){
-          const airlock="Hold the exact closing framing of the source video for about 2 seconds - same camera, same subject position, same lighting and same motion - then continue seamlessly with no visible cut: ";
-          if(text.includes("integrated_multimodal_description")){
-            text=text.replace(/\[Shot 1\]\s*/i, "[Shot 1] "+airlock);
-          }
-        }
         let final;
         if(text.includes("integrated_multimodal_description")||text.includes("summary:")||text.includes("detailed_description:")||text.includes("subject_definitions:")){
           if(S.mode==="r2v"&&S.refAudios.length&&!text.includes("<Audio")){
@@ -7073,7 +7204,7 @@ function persist(){
           final=text;
         } else {
           const mode=tplKey||S.mode;
-          const tpl=_discTmpl[mode==="chain"?"chain":mode]||{};
+          const tpl=_discTmpl[mode]||{};
           const wrap=tpl.wrap;
           final=wrap?wrap.split("{USER}").join(text):text;
         }
@@ -7097,10 +7228,8 @@ function persist(){
         (S.refVideos||[]).forEach(v=>{ const n=(typeof v==="string")?v:v&&v.name; add("video",n); });
         (S.refAudios||[]).forEach(n=>add("audio",n));
         add("audio",S.audioFile);
-        add("video",S.extendVideo);
         add("video",S.maskVideo);
         add("image",S.maskSeed);
-        (S.kf||[]).forEach(k=>add("image",k.img));
         if(Array.isArray(extra)) extra.forEach(f=>files.push(f));
         const res=_resolveRes();
         const fp={
@@ -7110,7 +7239,6 @@ function persist(){
           steps:S.steps,
           width:res.width,
           height:res.height,
-          kf:(S.kf||[]).map(k=>({img:k.img||"",pos:Math.round(k.pos||0)})),
         };
         return JSON.stringify(fp);
       };
@@ -7135,9 +7263,6 @@ function persist(){
         let modelSrc=["2",0];
         let nextId=100;
         const newId=()=>String(nextId++);
-        // Character Sheet templates mirror the reference graphs and have no
-        // SigmaShift node; the patched model feeds the guider and scheduler
-        // directly there. Every other mode patches through node 5.
         const hasShift=!!(wf["5"]&&wf["5"].class_type==="MiniMaxH3SigmaShift");
         const actives=S.loras.filter(l=>l.name&&l.enabled!==false);
         actives.forEach(lr=>{
@@ -7269,29 +7394,16 @@ function persist(){
       };
 
       const _patchCommon=(wf)=>{
-        const isCharSheet=S.mode==="charsheet";
         const hasShift=!!(wf["5"]&&wf["5"].class_type==="MiniMaxH3SigmaShift");
         wf["1"].inputs.clip_name=S.models.clip;
         const condNode=wf["6"];
         const isR2V=condNode&&condNode.class_type==="MiniMaxH3ReferenceToVideo";
-        wf["2"].inputs.unet_name= isR2V&&["r2v","audio_drive","mask","charsheet"].includes(S.mode)? S.models.unetR2V : S.models.unetT2V;
+        wf["2"].inputs.unet_name= isR2V&&["r2v","audio_drive","mask"].includes(S.mode)? S.models.unetR2V : S.models.unetT2V;
         wf["3"].inputs.vae_name=S.models.vaeVideo;
         wf["4"].inputs.vae_name=S.models.vaeAudio;
         const res=_resolveRes();
         let frames=snapFrames(S.duration,S.fps);
-        if(S.mode==="extend"){
-          const plan=planExtend(S.duration,S.fps);
-          frames=plan.targetLength;
-          if(wf["18"]&&wf["18"].inputs&&wf["18"].class_type==="MiniMaxH3ExistingVideoMaskedContext"){
-            wf["18"].inputs.context_length=plan.contextLength;
-          }
-        }
-        if(isCharSheet) frames=CHARSHEET_LENGTH;
-        if(isCharSheet){
-          if(wf["17"]&&wf["17"].inputs) wf["17"].inputs.string_a=_finalPrompt(S.prompt);
-        } else {
-          condNode.inputs.prompt=_finalPrompt(S.prompt);
-        }
+        condNode.inputs.prompt=_finalPrompt(S.prompt);
         condNode.inputs.width=res.width;
         condNode.inputs.height=res.height;
         condNode.inputs.length=frames;
@@ -7299,7 +7411,7 @@ function persist(){
         wf["9"].inputs.steps=S.steps;
         wf["9"].inputs.scheduler=S.schedulerName||"simple";
         if(wf["10"]&&wf["10"].class_type==="KSamplerSelect") wf["10"].inputs.sampler_name=S.samplerName||"res_multistep";
-        if(!S.audioOn && wf["14"] && ["t2v","i2v","r2v","keyframes"].includes(S.mode)){
+        if(!S.audioOn && wf["14"] && ["t2v","i2v","r2v"].includes(S.mode)){
           delete wf["14"].inputs.audio;
         }
         _insertModelPatches(wf);
@@ -7336,7 +7448,25 @@ function persist(){
         return {frames,res};
       };
 
+      const _buildImageH3I=async()=>{
+        const sub=S.imgSub;
+        const refs=sub==="t2i"?[]:(sub==="edit"?(S.imgEditSrc?[S.imgEditSrc]:[]):(_imgRefList()||[]).slice(0,9));
+        if(sub==="edit"&&!refs.length) throw new Error("Image Edit needs a source image. Drop one into the source slot, or switch to Text to Image.");
+        if(sub==="refmix"&&!refs.length) throw new Error("Reference Mix needs at least one reference image. Add images to the slots, or switch to Text to Image.");
+        if(sub==="sheet"&&!refs.length) throw new Error("Character sheet needs at least one picture of the character. Add images to the slots, or switch to Text to Image.");
+        await _checkInputFiles("image",refs,"reference image");
+        const avail=_imgEngineAvail();
+        const tpl=await _fetchTpl(TEMPLATES.imageH3i);
+        const rt=_h3Ratio();
+        const out=h3ImagePatch(tpl,{sub,refs,prompt:S.prompt||"",unet:avail.unet,clip:S.models.clip,vae:avail.vae,seed:S.seed||0,ratio:rt.ratio,mp:S.imgH3MP,loras:S.loras,style:S.sheetStyle});
+        S.imgLastW=rt.known?out.width:0;S.imgLastH=rt.known?out.height:0;
+        return out.wf;
+      };
+
       const _buildImage=async()=>{
+        if(!_imgDetectDone) await _loadModels();
+        if(S.imgSub==="sheet"&&_imgEngine()!=="h3i") throw new Error(h3ImageSheetNote(_imgEngineAvail(),S.imgEngine)||"Character sheet needs the H3-Image engine.");
+        if(_imgEngine()==="h3i") return _buildImageH3I();
         const sub=S.imgSub;
         const refs=sub==="t2i"?[]:(sub==="edit"?(S.imgEditSrc?[S.imgEditSrc]:[]):(S.imgRefs||[]).slice(0,9));
         if(sub==="edit"&&!refs.length) throw new Error("Image Edit needs a source image. Drop one into the source slot, or switch to Text to Image.");
@@ -7443,39 +7573,13 @@ function persist(){
         if(!exists) throw new Error("Mask mode needs a SAM 3.1 multiplex checkpoint. Install sam3.1_multiplex_fp16.safetensors in a ComfyUI checkpoints model folder, restart ComfyUI, then pick it under Settings.");
       };
 
-      const _buildCharSheet=async()=>{
-        if(!S.refImages.length) throw new Error("Character Sheet needs at least one reference image. Drop images of your character into the slots, or switch to another mode.");
-        await _checkInputFiles("image",S.refImages,"reference image");
-        const panels=S.chsPanels===4?4:6;
-        const wf=await _fetchTpl(panels===4?"charsheet4.json":"charsheet.json");
-        _patchCommon(wf);
-        const dir=wf["6"].inputs;
-        if(S.chsStyle==="real"&&wf["17"]&&wf["17"].inputs) wf["17"].inputs.string_b=["32",0];
-        let nextId=200;
-        const newId=()=>String(nextId++);
-        S.refImages.forEach((name,idx)=>{
-          const id=newId();
-          wf[id]={class_type:"LoadImage",inputs:{image:name},_meta:{title:`Ref Image ${idx+1}`}};
-          dir[`ref_images.ref_image_${idx}`]=[id,0];
-        });
-        if(S.chsSavePanels){
-          const ids=charsheetPanelIndices(panels);
-          ids.forEach((_bi,i)=>{
-            wf[String(700+i)]={class_type:"SaveImage",inputs:{images:[String(18+i),0],filename_prefix:"one-node-minimax-h3/charsheet/panels/panel_"+(i+1)},_meta:{title:`Save Panel ${i+1}`}};
-          });
-        }
-        return wf;
-      };
-
       const _buildWorkflow=async()=>{
         const mode=S.mode;
-        if(mode!=="image"&&mode!=="charsheet"){
+        if(mode!=="image"){
           const clash=specMemClashError(S.optH3Memory,S.optSpectrum,_specMemConflict);
           if(clash) throw new Error(clash);
         }
-        if(mode==="chain") return _buildChain();
         if(mode==="image") return _buildImage();
-        if(mode==="charsheet") return _buildCharSheet();
         const wf=await _fetchTpl(TEMPLATES[mode]);
         _patchCommon(wf);
         let nextId=200;
@@ -7571,24 +7675,6 @@ function persist(){
             },_meta:{title:"Identity Anchor (frame 0)"}};
             wf["7"].inputs.conditioning=[kfId,0];
           }
-        } else if(mode==="keyframes"){
-          const totalFrames=snapFrames(S.duration,S.fps);
-          const positions=[];
-          let imgNum=0;
-          S.kf.forEach((k)=>{
-            if(!k.img) return;
-            imgNum++;
-            const id=newId();
-            wf[id]={class_type:"LoadImage",inputs:{image:k.img},_meta:{title:`Keyframe ${imgNum}`}};
-            wf["16"].inputs[`keyframe_image_${imgNum}`]=[id,0];
-            positions.push(Math.max(1,Math.min(totalFrames,Math.round(k.pos))));
-          });
-          if(!positions.length) throw new Error("Keyframes mode needs at least one image. Drop an image into a keyframe slot, or switch to another mode.");
-          const count=positions.length;
-          wf["16"].inputs.keyframe_state=JSON.stringify({count,positions});
-        } else if(mode==="extend"){
-          if(!S.extendVideo) throw new Error("Extend needs a source video. Drop a file in the Video to extend slot, or switch to another mode.");
-          wf["16"].inputs.file=S.extendVideo;
         } else if(mode==="mask"){
           if(!S.maskVideo) throw new Error("Mask mode needs a source video. Drop one into the Source video slot.");
           if(!S.maskSeed&&!String(S.maskTarget||"").trim()) throw new Error("Paint a first-frame mask or enter a Mask target for SAM 3 to track.");
@@ -7651,181 +7737,11 @@ function persist(){
         return wf;
       };
 
-      const _buildChain=async()=>{
-        const section=await _fetchTpl(TEMPLATES.chain);
-        const session=Date.now().toString(36);
-        const clips=S.chainClips;
-        const wf={};
-        const sharedKeys=["s:1","s:2","s:3","s:4","s:5"];
-        const res=_resolveRes();
-        clips.forEach((cl,idx)=>{
-          const clone=JSON.parse(JSON.stringify(section));
-          const out={};
-          Object.keys(clone).forEach(k=>{
-            if(k.startsWith("s:")){
-              if(idx===0) out[k]=clone[k];
-              return;
-            }
-            const nk=k.replace("sec:","c"+idx+":");
-            const node=clone[k];
-            node.inputs=JSON.parse(JSON.stringify(node.inputs).split('"sec:').join('"c'+idx+':'));
-            out[nk]=node;
-          });
-          const cond=out["c"+idx+":cond"];
-          const guider=out["c"+idx+":guider"];
-          const mc=out["c"+idx+":mc"];
-          const trim=out["c"+idx+":trim"];
-          const save=out["c"+idx+":save"];
-          const frames=snapFrames(cl.duration,S.fps);
-          cond.inputs.prompt=_finalPrompt(cl.prompt, idx===0?"t2v":undefined);
-          cond.inputs.width=res.width;
-          cond.inputs.height=res.height;
-          cond.inputs.length=frames;
-          const seed=S.seed||0;
-          out["c"+idx+":noise"].inputs.noise_seed=seed;
-          out["c"+idx+":sched"].inputs.steps=S.steps;
-          out["c"+idx+":sched"].inputs.scheduler=S.schedulerName||"simple";
-          if(out["c"+idx+":ksel"]&&out["c"+idx+":ksel"].class_type==="KSamplerSelect") out["c"+idx+":ksel"].inputs.sampler_name=S.samplerName||"res_multistep";
-          save.inputs.filename_prefix="one-node-minimax-h3/chain/"+session;
-          save.inputs.clip_index=idx+1;
-          out["c"+idx+":savevid"].inputs.filename_prefix=`one-node-minimax-h3/chain/${session}/clip_${idx+1}`;
-          if(idx===0){
-            delete out["c0:mc"];
-            guider.inputs.conditioning=["c0:cond",0];
-            trim.inputs.trim_frames=0;
-          } else {
-            const loadId="c"+idx+":load";
-            out[loadId]={class_type:"MiniMaxH3MotionContextLoadLatent",inputs:{latent_path:"one-node-minimax-h3/chain",clip_index:idx},_meta:{title:"Load Latent"}};
-            mc.inputs.context_frames=["c"+(idx-1)+":trim",0];
-            mc.inputs.context_latent=[loadId,0];
-            mc.inputs.context_length=S.mcLength;
-            mc.inputs.audio_context_length=S.mcLength;
-            trim.inputs.trim_frames=["c"+idx+":mc",1];
-            mc.inputs.crop="disabled";
-          }
-          Object.assign(wf,out);
-        });
-        // shared model chain + patches (inserted once, into clip 0's copy)
-        let modelSrc=["s:2",0];
-        let nextId=900;
-        const newId=()=>String(nextId++);
-        const actives=S.loras.filter(l=>l.name&&l.enabled!==false);
-        actives.forEach(lr=>{
-          const id=newId();
-          wf[id]={class_type:"LoraLoaderModelOnly",inputs:{model:modelSrc,lora_name:lr.name,strength_model:lr.strength},_meta:{title:"LoRA"}};
-          modelSrc=[id,0];
-        });
-        const useH3Memory=S.optH3Memory&&_h3MemoryAvail===true;
-        const insH3Memory=()=>{
-          const memory=newId();
-          wf[memory]={class_type:"H3MemoryOptimization",inputs:{model:modelSrc,...h3MemoryOptimizationNodeInputs()},_meta:{title:"H3 Memory Optimization"}};
-          modelSrc=[memory,0];
-        };
-        let useSla=false;
-        {
-          const f=resolveQualityFlags(S.optSol,S.optSage,S.optKitchen,S.optSla);
-          const useSol=f.sol, useSage=f.sage, useKitchen=f.kitchen;
-          useSla=f.sla;
-          const sageErr=sageRunError(S.quality,useSage,_sageAvail,_sageReason);
-          if(sageErr) throw new Error(sageErr);
-          const insSol=()=>{
-            const sol=newId();
-            wf[sol]={class_type:"BlockSparseAttention",inputs:{
-              model:modelSrc,selection:"sol-attn","selection.tau":1.3,
-              start_percent:0.2,end_percent:1.0,dense_blocks:"",min_tokens:12288,
-              extra_tokens:256,sink_conditioning:"exact_kv_and_rows",verbose:true,
-            },_meta:{title:"Sol-Attn (Block Sparse)"}};
-            modelSrc=[sol,0];
-          };
-          const insSage=()=>{
-            const sage=newId();
-            wf[sage]={class_type:"MiniMaxH3MemoryEfficientSageAttentionPatch",inputs:{model:modelSrc},_meta:{title:"SageAttn"}};
-            modelSrc=[sage,0];
-          };
-          const insKitchen=()=>{
-            const kitchen=newId();
-            wf[kitchen]={class_type:"ModelAttentionBackend",inputs:{model:modelSrc,attention:"comfy kitchen attention"},_meta:{title:"Kitchen"}};
-            modelSrc=[kitchen,0];
-          };
-          if(useKitchen){
-            if(useSage) insSage(); // defensive - UI never allows this pair
-            insKitchen();
-          } else if(useSage) insSage();
-          if(useH3Memory) insH3Memory();
-          if(useSol) insSol();
-        }
-        wf["s:5"].inputs.model=modelSrc;
-        if(S.livePreview){
-          const lpSet=(S.livePreviewMode&&LP_PRESETS[S.livePreviewMode])?LP_PRESETS[S.livePreviewMode]:LP_PRESETS.balanced;
-          wf["s:lp"]={class_type:"ModelPreviewOverrideKJ",inputs:{
-            model:modelSrc,
-            max_resolution:lpSet.res,
-            jpeg_quality:80,
-            suppress_default_preview:true,
-            preview_frames:lpSet.frames,
-            preview_fps:12,
-            tiny_vae:S.models.tae||"taeh3.safetensors",
-          },_meta:{title:"Live Preview (Model Preview Override)"}};
-          wf["s:5"].inputs.model=["s:lp",0];
-        }
-        if(useSla){
-          // Same SLA Draft chain as the plain modes, shared across every clip.
-          if(!S.speedLora) throw new Error("SLA Draft needs a Turbo LoRA - set one in Settings (Speed LoRA) or pick another quality.");
-          wf["s:5"].inputs.shift_video=(typeof S.shiftVideo==="number")?S.shiftVideo:8;
-          wf["s:5"].inputs.shift_audio=(typeof S.shiftAudio==="number")?S.shiftAudio:3;
-          const tl=newId();
-          wf[tl]={class_type:"MiniMaxH3TurboLoRA",inputs:{model:["s:5",0],lora_name:S.speedLora,strength:(typeof S.speedLoraStrength==="number")?S.speedLoraStrength:1.0,low_vram:false},_meta:{title:"Turbo LoRA (SLA)"}};
-          const fix=newId();
-          wf[fix]={class_type:"H3AdaLNLoRAFix",inputs:{model:[tl,0],mode:"port"},_meta:{title:"AdaLN LoRA Fix"}};
-          const sla=newId();
-          wf[sla]={class_type:"H3SLAAttention",inputs:{
-            model:[fix,0],sparsity_ratio:0.9,block_size:"64",min_seq_len:8192,
-            dense_last_steps:0,protect_audio:true,enabled:true,
-          },_meta:{title:"SLA Attention"}};
-          clips.forEach((_cl,idx)=>{
-            const guider=wf["c"+idx+":guider"];
-            const sched=wf["c"+idx+":sched"];
-            if(guider) guider.inputs.model=[sla,0];
-            if(sched) sched.inputs.model=[sla,0];
-          });
-        }
-        if(S.optSpectrum&&_spectrumAvail===true){
-          const firstGuider=wf["c0:guider"];
-          const spSrc=(firstGuider&&Array.isArray(firstGuider.inputs.model))?firstGuider.inputs.model:["s:5",0];
-          const sp=newId();
-          wf[sp]={class_type:"SpectrumApplyMiniMaxH3",inputs:{model:spSrc,...spectrumNodeInputs()},_meta:{title:"Spectrum"}};
-          clips.forEach((_cl,idx)=>{
-            const guider=wf["c"+idx+":guider"];
-            const sched=wf["c"+idx+":sched"];
-            if(guider) guider.inputs.model=[sp,0];
-            if(sched) sched.inputs.model=[sp,0];
-          });
-        }
-        wf["s:1"].inputs.clip_name=S.models.clip;
-        wf["s:2"].inputs.unet_name=S.models.unetT2V;
-        wf["s:3"].inputs.vae_name=S.models.vaeVideo;
-        wf["s:4"].inputs.vae_name=S.models.vaeAudio;
-        {
-          const fp=JSON.stringify({
-            chain:clips.map(c=>({prompt:_finalPrompt(c.prompt),duration:c.duration})),
-            seed:S.seed||0,steps:S.steps,width:res.width,height:res.height,files:[],
-          });
-          wf["s:bust"]={class_type:"H3CacheBust",inputs:{clip:["s:1",0],fingerprint:fp},_meta:{title:"Cache Invalidation"}};
-          clips.forEach((_cl,idx)=>{
-            const cond=wf["c"+idx+":cond"];
-            if(cond&&cond.inputs&&Array.isArray(cond.inputs.clip)) cond.inputs.clip=["s:bust",0];
-          });
-        }
-        _applyAutoSave(wf);
-        patchOutputVideo(wf,S.fps);
-        return wf;
-      };
-
       genBtn.onclick=async()=>{
         if(S.generating||_workflowBuildBusy) return;
         _upOrig=null;_upResult=null;
         if(_cmpMode) _exitCompare();
-        _cmpImageRefs=S.mode==="image"&&["edit","refmix"].includes(S.imgSub)?(S.imgSub==="edit"?(S.imgEditSrc?[S.imgEditSrc]:[]):(S.imgRefs||[]).filter(Boolean).slice(0,9)):[];
+        _cmpImageRefs=S.mode==="image"&&["edit","refmix","sheet"].includes(S.imgSub)?(S.imgSub==="edit"?(S.imgEditSrc?[S.imgEditSrc]:[]):(_imgRefList()||[]).filter(Boolean).slice(0,9)):[];
         _cmpImageRefIndex=0;
         _syncCompareSourceSelect();
         cmpBtn.style.display="none";
@@ -7851,7 +7767,7 @@ function persist(){
         errorBox.style.display="none";
         _showLiveChip(false);
         self._h3_lpOn=!!S.livePreview&&S.mode!=="image";
-        self._h3_lpId=S.mode==="chain"?"s:lp":"lp";
+        self._h3_lpId="lp";
         if(self._h3_lpOn&&_taeChecked&&!_taeFound){
           resetBtn();
           showError(`Live Preview is on but the decoder "${S.models.tae}" was not found in a ComfyUI models/vae_approx folder.\nOpen Settings to pick the Live Preview decoder, download taeh3.safetensors from huggingface.co/Kijai/MiniMax-H3-TAE, or turn Live Preview off.`);
@@ -7924,12 +7840,23 @@ function persist(){
       };
 
       // -- Models + config loading -------------------------------------------
-      const _pickModel=(list,needle)=>{
-        const norm=(s)=>(s||"").toLowerCase();
-        const exact=list.find(m=>norm(m).includes(norm(needle)));
-        if(exact) return exact;
-        const heur=list.find(m=>norm(m).includes("h3")||norm(m).includes("minimax"));
-        return heur||list[0]||"";
+      const _pickModel=h3PickModel;
+      const _probeImgNode=()=>{
+        if(_imgProbeBusy) return _imgProbeBusy;
+        _imgProbeBusy=(async()=>{
+          let answer={ok:false};
+          try{
+            const nr=await _fetchTimed("/object_info/MiniMaxH3ImageConditioning",{},8000);
+            if(nr&&nr.ok) answer={ok:true,body:await nr.json()};
+          }catch(e){}
+          const st=h3ImageProbe({found:_imgNodeFound,done:_imgDetectDone},answer);
+          _imgNodeFound=st.found;
+          _imgDetectDone=st.done;
+          _imgProbeFailed=st.failed;
+          _imgProbeBusy=null;
+          if(_syncImgEngineFn) _syncImgEngineFn();
+        })();
+        return _imgProbeBusy;
       };
       const _loadModels=async()=>{
         try{
@@ -7940,19 +7867,30 @@ function persist(){
           const clipItems=h3TextEncoderItems(_M.text_encoders);
           const samItems=h3SamCheckpoints(_M.checkpoints);
           if(!has(clipItems,S.models.clip)) S.models.clip=_pickModel(clipItems,"qwen3vl_32b_minimax_h3");
-          if(!has(_M.diffusion,S.models.unetT2V)) S.models.unetT2V=_pickModel(_M.diffusion,"fl2va");
-          if(!has(_M.diffusion,S.models.unetR2V)) S.models.unetR2V=_pickModel(_M.diffusion,"ref2va");
-          if(!has(_M.vaes,S.models.vaeVideo)) S.models.vaeVideo=_pickModel(_M.vaes,"video_vae");
-          if(!has(_M.vaes,S.models.vaeAudio)) S.models.vaeAudio=_pickModel(_M.vaes,"audio_vae");
+          const vidDiff=h3VideoModels(_M.diffusion);
+          const vidVaes=h3VideoModels(_M.vaes);
+          if(!has(vidDiff,S.models.unetT2V)) S.models.unetT2V=_pickModel(vidDiff,"fl2va");
+          if(!has(vidDiff,S.models.unetR2V)) S.models.unetR2V=_pickModel(vidDiff,"ref2va");
+          if(!has(vidVaes,S.models.vaeVideo)) S.models.vaeVideo=_pickModel(vidVaes,"minimax_h3_video_vae");
+          if(!has(vidVaes,S.models.vaeAudio)) S.models.vaeAudio=_pickModel(vidVaes,"minimax_h3_audio_vae");
+          const imgModels=h3ImageModels(_M.diffusion,_M.vaes,S.models.unetImg,S.models.vaeImg);
+          S.models.unetImg=imgModels.unet;
+          S.models.vaeImg=imgModels.vae;
           if(!has(samItems,S.models.sam3)){
             S.models.sam3=samItems[0]||"";
           }
           persist();
-          modelDDs.unetT2V.updateItems(_M.diffusion);
-          modelDDs.unetR2V.updateItems(_M.diffusion);
+          ["unetT2V","unetR2V","unetImg","clip","vaeVideo","vaeAudio","vaeImg"].forEach(k=>modelDDs[k].set(S.models[k]));
+          modelDDs.unetT2V.updateItems(vidDiff);
+          modelDDs.unetR2V.updateItems(vidDiff);
           modelDDs.clip.updateItems(clipItems);
-          modelDDs.vaeVideo.updateItems(_M.vaes);
-          modelDDs.vaeAudio.updateItems(_M.vaes);
+          modelDDs.vaeVideo.updateItems(vidVaes);
+          modelDDs.vaeAudio.updateItems(vidVaes);
+          const imgUnetItems=h3ImageUnetItems(_M.diffusion);
+          const imgVaeItems=h3ImageVaeItems(_M.vaes);
+          modelDDs.unetImg.updateItems(imgUnetItems.length?imgUnetItems:[""]);
+          modelDDs.vaeImg.updateItems(imgVaeItems.length?imgVaeItems:[""]);
+          const probeDone=_probeImgNode();
           modelDDs.sam3.updateItems(samItems.length?samItems:[""]);
           modelDDs.sam3.set(S.models.sam3);
           speedLoraDD.updateItems(["none"].concat(_M.loras));
@@ -7973,16 +7911,8 @@ function persist(){
             }
           }catch(e){console.warn("[H3One] seedvr2 models:",e);}
           _updUpBtnTitle();
+          await probeDone;
         }catch(e){console.warn("[H3One] load models:",e);}
-      };
-      const _prefillCharSheetLora=async()=>{
-        if(S.speedLora) return;
-        if(!_M.loras||!_M.loras.length){
-          try{ const r=await fetch("/h3one/models"); const d=await r.json(); _M.loras=d.loras||[]; _M.loraTxt=new Set((d.lora_txt||[]).map(loraNorm)); }catch(e){ return; }
-        }
-        const target="minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors";
-        const found=(_M.loras||[]).find(n=>String(n).replace(/\\/g,"/").split("/").pop()===target);
-        if(found){ S.speedLora=found; persist(); if(speedLoraDD) speedLoraDD.set(found); }
       };
       const _loadConfig=async()=>{
         try{
@@ -8011,7 +7941,7 @@ function persist(){
       // -- Assemble ----------------------------------------------------------
       const mainRow=mk("div",{display:"flex",gap:"12px",alignItems:"stretch",flex:"1",minHeight:"0"});
       const leftPanel=mk("div",{display:"flex",flexDirection:"column",gap:"9px",width:"460px",flexShrink:"0",overflowY:"auto",minHeight:"0",paddingRight:"4px",boxSizing:"border-box",scrollbarWidth:"thin",scrollbarColor:`${C.border} transparent`});
-      modeArea.append(i2vArea,refArea,kfArea,adArea,exArea,chainArea,maskArea,imgArea,chsArea);
+      modeArea.append(i2vArea,refArea,adArea,maskArea,imgArea);
       // -- Card assembly -----------------------------------------------------
       const promptCard=mk("div",{}, {className:"h3-card"});
       promptCard.append(promptHdr,promptWrap);
@@ -8053,7 +7983,19 @@ function persist(){
           else focusNI(seedNI);
         };
         if(S.mode==="image"){
+          if(_imgEngine()==="h3i"){
+            const _h3Chip=_h3Plan();
+            chip("Mode",_imgModeKey[S.imgSub]||"Text to Image",(r)=>imgSubDD.open(r),true);
+            if(S.imgSub==="sheet") chip("Style",S.sheetStyle==="real"?"Photoreal":"Reference",(r)=>imgSheetStyleDD.open(r),true);
+            chip("Size",S.imgSub==="edit"&&!_h3Chip.known?`${S.imgH3MP} MP`:`${_h3Chip.width}×${_h3Chip.height}`,(r)=>imgH3MPDD.open(r),true);
+            chip("Engine","H3-Image",(r)=>imgEngDD.open(r),true);
+            chip("Seed",S.randomizeSeed?"random":String(S.seed||0),editSeed);
+            chip("Batch",`×${S.batch||1}`,()=>editField(batchNI));
+            return;
+          }
+          chip("Engine","H3 Studio",(r)=>imgEngDD.open(r),true);
           chip("Mode",_imgModeKey[S.imgSub]||"Text to Image",(r)=>imgSubDD.open(r),true);
+          if(S.imgSub==="sheet") return;
           const _imgChipPlan=S.imgAspect==="Custom"
             ?planImageCanvas({mode:"custom",width:S.imgW,height:S.imgH})
             :planImageCanvas({mode:"ratio",aspect:S.imgAspect,megapixels:S.imgMP});
@@ -8063,26 +8005,12 @@ function persist(){
           chip("Batch",`×${S.batch||1}`,()=>editField(batchNI));
           return;
         }
-        if(S.mode==="charsheet"){
-          const _cr=_resolveRes();
-          chip("Res",`${_cr.width}×${_cr.height}`,(rect)=>resDD.open(rect),true);
-          chip("Panels",S.chsPanels===4?"4 · faster":"6",(rect)=>chsPanelsDD.open(rect),true);
-          chip("Style",S.chsStyle==="real"?"Photoreal":"Reference",(rect)=>chsStyleDD.open(rect),true);
-          chip("Steps",String(S.steps),()=>editField(stepsNI));
-          chip("Quality",_q,(rect)=>qualDD.open(rect),true);
-          chip("Sampler",S.samplerName||"res_multistep",(rect)=>samplerDD.open(rect),true);
-          chip("Sched",S.schedulerName||"simple",(rect)=>schedDD.open(rect),true);
-          chip("Seed",S.randomizeSeed?"random":String(S.seed||0),editSeed);
-          chip("Batch",`×${S.batch||1}`,()=>editField(batchNI));
-          return;
-        }
         const r=_resolveRes();
         const p=_fitPrimary(S);
         const fitTag=p?(p.mode==="custom"?"Custom":(p.mode==="normal"?"Normal":"Fit")):"";
         if(S.mode==="mask"){const crop=_effectiveMaskCropPlan();chip("Crop",`mask-shaped · ${crop.megapixels.toFixed(2)} MP`,(rect)=>resDD.open(rect),true);}
         else chip(fitTag?`Res · ${fitTag}`:"Res",`${r.width}×${r.height}`,(rect)=>resDD.open(rect),true);
-        if(S.mode==="chain") chip("Clips",String(S.chainClips.length));
-        else chip(S.mode==="mask"?"Source":"Length",`${S.duration}s`,()=>editField(durNI));
+        chip(S.mode==="mask"?"Source":"Length",`${S.duration}s`,()=>editField(durNI));
         chip("Steps",String(S.steps),()=>editField(stepsNI));
         chip("Quality",_q,(rect)=>qualDD.open(rect),true);
         chip("Sampler",S.samplerName||"res_multistep",(rect)=>samplerDD.open(rect),true);
@@ -8155,19 +8083,6 @@ function persist(){
             }
           }catch(err){ console.warn("[H3One] paste upload:",err); if(_h3ShowError)_h3ShowError("Pasted image upload failed: "+fmtErr(err)); }
           finally{_refImageUploadsPending--;if(S.mode==="mask") _renderMask({refreshPreview:false}); else _renderRefs();}
-        } else if(S.mode==="keyframes"){
-          let empty=S.kf.find(k=>!k.img);
-          if(!empty){
-            if(S.kf.length>=32) return;
-            empty={img:null,pos:Math.min(9999,(S.kf.length+1)*62),width:null,height:null};
-            S.kf.push(empty);
-          }
-          try{
-            empty.img=await _uploadImage(file);
-            const _sz=await _captureFileSize(file);
-            if(_sz){ empty.width=_sz.width; empty.height=_sz.height; }
-            persist();_renderKf();
-          }catch(err){ console.warn("[H3One] paste upload:",err); if(_h3ShowError)_h3ShowError("Pasted image upload failed: "+fmtErr(err)); }
         }
       },{capture:true});
 

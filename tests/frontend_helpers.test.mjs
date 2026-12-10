@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { aspect, sizeOf, sameSize, mapMaskPoint, orientRes, fitResolutionToAspect, planMaskCrop, maskTrackingPlan, resolveFitPrimary, imgProfileShort, imgAspectName, viewQuery, thumbQuery, isImageItem, inputFileExists, h3SamCheckpoints, clampImageMP, planImageCanvas, planImageCanvasForRatio, planUpscaleTarget, IMG_MAX_MP, IMG_MIN_MP, IMG_ASPECT_RATIOS, resolveQualityFlags, matchQualityPreset, QUALITY_PRESET_FLAGS, planExtend, queuePromptPayload, settleQueuedOutput, maskSpeechSyncPrompt, cropFrameIndex, cropBoxAt, cropReportText, lumaToAlpha, maskDetectionHint, maskRunErrorHint, clampTimecode, compareGridColumns, compareGridRows, compareWindow, syncTargets, formatTimecode, makeCompareSlots, charsheetPanelIndices, CHARSHEET_LENGTH, promptTextFromOutput, promptLinkAncestors, modeSamplerScheduler, h3MemoryOptimizationNodeInputs, spectrumNodeInputs, loraNorm, loraLabelParts, loraQueryTokens, loraMatchScore, loraFolders, loraInDir, loraFilterRank, loraLooksH3, loraScopes, loraScopeMatch, loraStackNames, loraStackSafeName, loraStackFindName, loraStackRowsWithMissing, loraStackSame, loraStackSave, loraStackLoad, knownMode, outputActState, outputGone, optChipState, resultMedia, sageChipTip, sageRunError, specMemClashError, SPEC_MEM_CLASH_TIP, promptPlaceholder, PROMPT_PLACEHOLDERS, PROMPT_DISCOVER_TIP } from "../web/h3_helpers.mjs";
+import { aspect, sizeOf, sameSize, mapMaskPoint, orientRes, fitResolutionToAspect, planMaskCrop, maskTrackingPlan, resolveFitPrimary, imgProfileShort, imgAspectName, viewQuery, thumbQuery, isImageItem, inputFileExists, h3SamCheckpoints, clampImageMP, planImageCanvas, planImageCanvasForRatio, planUpscaleTarget, IMG_MAX_MP, IMG_MIN_MP, IMG_ASPECT_RATIOS, resolveQualityFlags, matchQualityPreset, QUALITY_PRESET_FLAGS, queuePromptPayload, settleQueuedOutput, maskSpeechSyncPrompt, cropFrameIndex, cropBoxAt, cropReportText, lumaToAlpha, maskDetectionHint, maskRunErrorHint, clampTimecode, compareGridColumns, compareGridRows, compareWindow, syncTargets, formatTimecode, makeCompareSlots, promptTextFromOutput, promptLinkAncestors, modeSamplerScheduler, h3MemoryOptimizationNodeInputs, spectrumNodeInputs, loraNorm, loraLabelParts, loraQueryTokens, loraMatchScore, loraFolders, loraInDir, loraFilterRank, loraLooksH3, loraScopes, loraScopeMatch, loraStackNames, loraStackSafeName, loraStackFindName, loraStackRowsWithMissing, loraStackSame, loraStackSave, loraStackLoad, knownMode, REMOVED_MODES, fallbackMode, migrateSavedState, outputActState, outputGone, optChipState, resultMedia, sageChipTip, sageRunError, specMemClashError, SPEC_MEM_CLASH_TIP, promptPlaceholder, PROMPT_PLACEHOLDERS, PROMPT_DISCOVER_TIP, H3I_MPS, H3I_DEFAULT_MP, h3ImageMP, h3ImageCanvas, h3ImageModels, h3ImageEngine, resolveImageEngine, h3ImageNote, h3ImagePrompt, h3ImagePatch, isH3ImageFile, h3ImageUnetItems, h3ImageVaeItems, h3VideoModels, h3PickModel, h3ImageProbe, h3ImageEnginePref, h3ImageSizeLabel, h3ImageStackKey, h3LoraList, h3LoraRows, h3ImageLoraStore, h3ImageLoraLoad, h3ImageSaved, H3I_SHEET_RATIO, h3ImageSubAvailable, h3ImageSheetNote, h3ImageSheetPrompt, SHEET_RESET_KEYS, dropSheetEntries, sheetStateToImage } from "../web/h3_helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
@@ -58,7 +58,6 @@ test("helpers file is non-trivial and exports the core helpers", () => {
   assert.ok(src.includes("export function planImageCanvas"), "helpers must export planImageCanvas");
   assert.ok(src.includes("export function planImageCanvasForRatio"), "helpers must export planImageCanvasForRatio");
   assert.ok(src.includes("export function planUpscaleTarget"), "helpers must export planUpscaleTarget");
-  assert.ok(src.includes("export function planExtend"), "helpers must export planExtend");
   assert.ok(src.includes("export function queuePromptPayload"), "helpers must export queuePromptPayload");
   assert.ok(src.includes("export function cropFrameIndex"), "helpers must export cropFrameIndex");
   assert.ok(src.includes("export function cropBoxAt"), "helpers must export cropBoxAt");
@@ -556,58 +555,6 @@ test("planUpscaleTarget: invalid input returns null", () => {
   assert.equal(planUpscaleTarget(NaN, 100, 2), null);
 });
 
-// -- Extend mode length planning ---------------------------------------------
-
-test("planExtend: 5s at 24fps plans ~5s of new content on a valid run", () => {
-  const p = planExtend(5, 24);
-  assert.equal(p.contextLength, 39);
-  assert.equal(p.newFrames % 17, 0);
-  assert.ok(Math.abs(p.newFrames - 120) <= 17, `newFrames ${p.newFrames} must be within one block of 120`);
-  assert.equal(p.targetLength, p.contextLength + p.newFrames);
-  assert.equal((p.targetLength - 5) % 17, 0, "target must be a valid H3 run");
-});
-
-test("planExtend: 10s at 24fps plans ~10s of new content", () => {
-  const p = planExtend(10, 24);
-  assert.equal(p.contextLength, 39);
-  assert.equal(p.newFrames % 17, 0);
-  assert.ok(Math.abs(p.newFrames - 240) <= 17, `newFrames ${p.newFrames} must be within one block of 240`);
-  assert.equal((p.targetLength - 5) % 17, 0);
-});
-
-test("planExtend: output length is always [source] + [new content]", () => {
-  const p = planExtend(5, 24);
-  const source = 124;
-  const total = source + p.newFrames;
-  assert.ok(total / 24 >= 4.9 && total / 24 <= 10.2, `total ${total} frames should land near 10s`);
-});
-
-test("planExtend: never plans fewer than one 17-frame block", () => {
-  const p = planExtend(0.5, 24);
-  assert.equal(p.newFrames, 17);
-  assert.equal(p.targetLength, 39 + 17);
-});
-
-test("planExtend: caps the target to the maxTarget budget", () => {
-  const p = planExtend(120, 24, { maxTarget: 736 });
-  assert.ok(p.targetLength <= 736, `target ${p.targetLength} must respect maxTarget`);
-  assert.equal(p.targetLength, 736);
-});
-
-test("planExtend: garbage inputs fall back to one block", () => {
-  for (const bad of [NaN, undefined, null, "", 0, -5]) {
-    const p = planExtend(bad, 24);
-    assert.equal(p.newFrames, 17, `bad input ${String(bad)}`);
-    assert.equal(p.contextLength, 39);
-  }
-});
-
-test("planExtend: honors a non-default fps", () => {
-  const p = planExtend(5, 30);
-  assert.ok(Math.abs(p.newFrames - 150) <= 17, `newFrames ${p.newFrames} must be within one block of 150`);
-  assert.equal((p.targetLength - 5) % 17, 0);
-});
-
 // -- Build-order regression guard --------------------------------------------
 // The bundle builds its UI inside one _buildUI function. helpers that run
 // during that build (persist, _syncFitRowFn, driveFromDD.onChange) must not
@@ -722,7 +669,7 @@ test("bundle builds Sol through core Block Sparse Attention", () => {
   assert.ok(!bundle.includes("SolAttnPatch"), "the deprecated Triton SolAttn node must be gone");
   assert.ok(bundle.includes('_mkOptChip("optSol","Block Sparse"'), "the quality chip must be labelled Block Sparse");
   const sparseAfterMemory = bundle.match(/if\(useH3Memory\) insH3Memory\(\);\s+if\(useSol\) insSol\(\);/g) || [];
-  assert.equal(sparseAfterMemory.length, 2, "both builders must stack block sparse after H3 memory and the dense backend");
+  assert.equal(sparseAfterMemory.length, 1, "the builder must stack block sparse after H3 memory and the dense backend");
   assert.ok(bundle.includes('_kitchenAvail=combo.includes("comfy kitchen attention")'), "the Kitchen probe must read the COMBO options list");
 });
 
@@ -749,7 +696,7 @@ test("bundle wires independent H3 Memory Opt after Kitchen and before Block Spar
   assert.ok(bundle.includes("S.optH3Memory&&_h3MemoryAvail===true"), "a missing pack must never produce an invalid workflow node");
   assert.ok(!bundle.includes('_mkOptChip("optH3Memory","H3 Memory Opt",{excl:'), "H3 memory must not force any attention toggle");
   const kitchenMemoryOrder = bundle.match(/insKitchen\(\);\s+\} else if\(useSage\) insSage\(\);\s+if\(useH3Memory\) insH3Memory\(\);/g) || [];
-  assert.equal(kitchenMemoryOrder.length, 2, "plain and chain builders must place H3 memory after Kitchen");
+  assert.equal(kitchenMemoryOrder.length, 1, "the builder must place H3 memory after Kitchen");
 });
 
 test("spectrumNodeInputs ships the upstream defaults", () => {
@@ -791,7 +738,7 @@ test("bundle wires the Spectrum chip, availability probe, and node insertion", (
   assert.ok(bundle.includes("saved.optSpectrum===true"), "the Spectrum toggle must load from saved state");
   assert.ok(bundle.includes("spectrumNodeInputs"), "the Spectrum node must be built from the shared input helper");
   const gated = bundle.match(/if\(S\.optSpectrum&&_spectrumAvail===true/g) || [];
-  assert.equal(gated.length, 2, "plain and chain builders must skip Spectrum when its pack is missing");
+  assert.equal(gated.length, 1, "the builder must skip Spectrum when its pack is missing");
 });
 
 test("optChipState covers on, off and both unavailable states", () => {
@@ -896,7 +843,7 @@ test("bundle groups the accelerator chips and wires the Sage check", () => {
   assert.ok(bundle.includes("_sageAvail=(d&&d.ok)?!!d.ready:null;"), "a missing route must read as unknown, not unavailable");
   assert.ok(bundle.includes("disabled:()=>_sageAvail===false"), "SageAttn greys out only when known unavailable");
   const gates = bundle.match(/const sageErr=sageRunError\(S\.quality,useSage,_sageAvail,_sageReason\);\s+if\(sageErr\) throw new Error\(sageErr\);/g) || [];
-  assert.equal(gates.length, 2, "plain and chain builders must stop before submit when Sage is missing");
+  assert.equal(gates.length, 1, "the builder must stop before submit when Sage is missing");
   assert.ok(bundle.includes('_mkOptChip("optSol","Block Sparse",{excl:["optSla"]})'), "Block Sparse exclusivity is unchanged");
   assert.ok(bundle.includes('excl:["optKitchen","optSla"]'), "SageAttn exclusivity is unchanged");
   assert.ok(bundle.includes('excl:["optSage"]'), "Kitchen exclusivity is unchanged");
@@ -1057,7 +1004,7 @@ test("bundle wires the Mask mode, brush editor, and runtime preflight", () => {
     "regenerate must rewrite the soundscape line on the final prompt",
   );
   assert.ok(
-    bundle.includes("modeArea.append(i2vArea,refArea,kfArea,adArea,exArea,chainArea,maskArea,imgArea,chsArea)"),
+    bundle.includes("modeArea.append(i2vArea,refArea,adArea,maskArea,imgArea)"),
     "the Mask card must be mounted in the mode area",
   );
   assert.ok(
@@ -1929,30 +1876,6 @@ test("node layout is fluid so resizing shrinks the preview instead of clipping i
   assert.ok(bundle.includes('flexShrink:"0"'), "nav/gen/queue rows must stay visible when shrinking");
 });
 
-test("character sheet panels stay inside the locked 124-frame generation", () => {
-  assert.equal(CHARSHEET_LENGTH, 124, "the sheet generation must be 5 + 17*7 frames");
-  for (const n of [6, 4]) {
-    const idx = charsheetPanelIndices(n);
-    assert.equal(idx.length, n, `${n}-panel sheet must extract ${n} frames`);
-    for (const i of idx) {
-      assert.ok(Number.isInteger(i) && i >= 0 && i < CHARSHEET_LENGTH,
-        `${n}-panel index ${i} must be inside the 124-frame window`);
-    }
-  }
-  assert.deepEqual(charsheetPanelIndices(6), [2, 21, 42, 63, 84, 113]);
-  assert.deepEqual(charsheetPanelIndices(4), [2, 24, 45, 68]);
-  assert.deepEqual(charsheetPanelIndices("4"), [2, 24, 45, 68], "a numeric string must still map to 4 panels");
-  assert.deepEqual(charsheetPanelIndices(9), [2, 21, 42, 63, 84, 113], "unknown values fall back to the 6-panel set");
-});
-
-test("bundle mirrors the character sheet helpers", () => {
-  const bundle = readFileSync(bundlePath, "utf8");
-  assert.ok(bundle.includes("const CHARSHEET_LENGTH = 124"), "bundle must define the sheet length");
-  assert.ok(bundle.includes("function charsheetPanelIndices(panels)"), "bundle must mirror charsheetPanelIndices");
-  assert.ok(bundle.includes("[2,24,45,68]"), "bundle must carry the 4-panel indices");
-  assert.ok(bundle.includes("[2,21,42,63,84,113]"), "bundle must carry the 6-panel indices");
-});
-
 // -- Prompt socket adoption ---------------------------------------------------
 
 test("promptTextFromOutput: text arrays join and trim", () => {
@@ -2030,14 +1953,9 @@ test("modeSamplerScheduler: untouched modes get the H3-native defaults", () => {
   assert.deepEqual(modeSamplerScheduler("mask", null), ["res_multistep", "simple"]);
 });
 
-test("modeSamplerScheduler: charsheet defaults to euler / linear_quadratic", () => {
-  assert.deepEqual(modeSamplerScheduler("charsheet", undefined), ["euler", "linear_quadratic"]);
-  assert.deepEqual(modeSamplerScheduler("charsheet", { steps: 25 }), ["euler", "linear_quadratic"]);
-});
-
 test("modeSamplerScheduler: a stored choice wins over the default", () => {
   assert.deepEqual(modeSamplerScheduler("t2v", { samplerName: "dpmpp_2m", schedulerName: "karras" }), ["dpmpp_2m", "karras"]);
-  assert.deepEqual(modeSamplerScheduler("charsheet", { samplerName: "res_multistep" }), ["res_multistep", "linear_quadratic"]);
+  assert.deepEqual(modeSamplerScheduler("image", { samplerName: "euler" }), ["euler", "simple"]);
   assert.deepEqual(modeSamplerScheduler("t2v", { schedulerName: "beta" }), ["res_multistep", "beta"]);
 });
 
@@ -2048,7 +1966,7 @@ test("bundle isolates sampler and scheduler per mode", () => {
   assert.ok(bundle.includes("modeSamplerScheduler(S.mode,ms)"), "the mode switch must restore the target mode's own sampler and scheduler");
   assert.ok(bundle.includes("samplerDD.set(S.samplerName)"), "the restored sampler must refresh the visible dropdown");
   assert.ok(bundle.includes("schedDD.set(S.schedulerName)"), "the restored scheduler must refresh the visible dropdown");
-  assert.ok(bundle.includes(':["res_multistep","simple"]'), "untouched modes must default to the H3-native pipeline");
+  assert.ok(bundle.includes('const def=["res_multistep","simple"]'), "untouched modes must default to the H3-native pipeline");
 });
 
 // -- LoRA picker helpers -----------------------------------------------------
@@ -2289,8 +2207,85 @@ test("knownMode falls back to T2V for an unknown mode", () => {
   assert.ok(bundle.includes("mode:            knownMode(saved.mode,MODES.map(m=>m.key)),"), "restored state must drop unknown modes");
 });
 
-const PLACEHOLDER_MODES = ["t2v", "i2v", "r2v", "charsheet", "audio_drive", "keyframes", "extend", "mask"];
-const IMAGE_SUBS = ["t2i", "edit", "refmix"];
+test("the mode bar lists only the current modes", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  const block = bundle.match(/const MODES = \[([\s\S]*?)\];/);
+  assert.ok(block, "bundle must declare MODES");
+  const keys = [...block[1].matchAll(/key:"([a-z0-9_]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(keys, ["t2v", "i2v", "r2v", "audio_drive", "mask", "image"]);
+  for (const mode of REMOVED_MODES) assert.ok(!keys.includes(mode), mode);
+});
+
+test("fallbackMode sends removed modes to T2V and keeps the rest", () => {
+  assert.deepEqual(REMOVED_MODES, ["extend", "keyframes", "chain"]);
+  for (const mode of REMOVED_MODES) assert.equal(fallbackMode(mode), "t2v", mode);
+  for (const mode of ["t2v", "i2v", "r2v", "audio_drive", "mask", "image", "charsheet"]) assert.equal(fallbackMode(mode), mode, mode);
+  assert.equal(fallbackMode(undefined), undefined);
+});
+
+test("migrateSavedState loads a removed mode as T2V and keeps the prompt", () => {
+  for (const mode of REMOVED_MODES) {
+    const saved = { mode, prompt: "A fox in the snow", steps: 12, duration: 7 };
+    const out = migrateSavedState(saved);
+    assert.equal(out.mode, "t2v", mode);
+    assert.equal(out.prompt, "A fox in the snow", mode);
+    assert.equal(out.steps, 12, mode);
+    assert.equal(out.duration, 7, mode);
+    assert.equal(saved.mode, mode, "the input object is not mutated");
+  }
+});
+
+test("migrateSavedState takes a chain clip prompt when the main prompt is empty", () => {
+  const out = migrateSavedState({ mode: "chain", prompt: "  ", chainClips: [{ prompt: "" }, { prompt: "Second clip text" }] });
+  assert.equal(out.mode, "t2v");
+  assert.equal(out.prompt, "Second clip text");
+  assert.equal(migrateSavedState({ mode: "chain", chainClips: [] }).prompt, "");
+  assert.equal(migrateSavedState({ mode: "extend", prompt: "kept", chainClips: [{ prompt: "other" }] }).prompt, "kept");
+});
+
+test("migrateSavedState drops per-mode state of removed modes only", () => {
+  const out = migrateSavedState({
+    mode: "keyframes",
+    prompt: "x",
+    modeSettings: { keyframes: { steps: 8 }, extend: {}, chain: {}, i2v: { steps: 20 } },
+    fitCfg: { extend: { key: "src" }, mask: { key: "masksrc" } },
+  });
+  assert.deepEqual(Object.keys(out.modeSettings), ["i2v"]);
+  assert.deepEqual(Object.keys(out.fitCfg), ["mask"]);
+});
+
+test("migrateSavedState leaves current modes and bad input alone", () => {
+  const saved = { mode: "mask", prompt: "p", modeSettings: { extend: {} } };
+  assert.deepEqual(migrateSavedState(saved), saved);
+  assert.deepEqual(migrateSavedState(null), {});
+  assert.deepEqual(migrateSavedState([]), {});
+  assert.deepEqual(migrateSavedState("extend"), {});
+  assert.equal(knownMode(migrateSavedState({ mode: "extend" }).mode, ["t2v", "i2v"]), "t2v");
+});
+
+test("the bundle mirror of the removed-mode helpers matches h3_helpers", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes("const saved=migrateSavedState(loadState());"), "saved state must be migrated on load");
+  const start = bundle.indexOf("const REMOVED_MODES=");
+  const end = bundle.indexOf("\nfunction outputActState");
+  assert.ok(start > 0 && end > start, "bundle must declare the mirror");
+  const mirror = new Function(`${bundle.slice(start, end)}\nreturn { REMOVED_MODES, fallbackMode, migrateSavedState, dropSheetEntries, sheetStateToImage, SHEET_RESET_KEYS };`)();
+  assert.deepEqual(mirror.REMOVED_MODES, REMOVED_MODES);
+  const cases = [
+    { mode: "chain", prompt: "", chainClips: [{ prompt: "from clip" }], modeSettings: { chain: {}, t2v: {} } },
+    { mode: "keyframes", prompt: "kf prompt", fitCfg: { extend: {}, i2v: {} } },
+    { mode: "extend" },
+    { mode: "r2v", prompt: "keep" },
+    { mode: "charsheet", prompt: "Mara", refImages: ["a.png", "b.png"], chsStyle: "real", modeSettings: { charsheet: { steps: 25 }, image: { steps: 6 } }, steps: 25, loras: [{ name: "x" }] },
+    { mode: "t2v", modeSettings: { charsheet: {}, t2v: {} }, fitCfg: { charsheet: {} } },
+    null,
+  ];
+  for (const c of cases) assert.deepEqual(mirror.migrateSavedState(c), migrateSavedState(c));
+  for (const m of [...REMOVED_MODES, "t2v", "image", undefined]) assert.equal(mirror.fallbackMode(m), fallbackMode(m));
+});
+
+const PLACEHOLDER_MODES = ["t2v", "i2v", "r2v", "audio_drive", "mask"];
+const IMAGE_SUBS = ["t2i", "edit", "refmix", "sheet"];
 
 test("promptPlaceholder: every mode gets an example plus the Discover tip", () => {
   for (const mode of PLACEHOLDER_MODES) {
@@ -2304,8 +2299,8 @@ test("promptPlaceholder: every mode gets an example plus the Discover tip", () =
   for (const sub of IMAGE_SUBS) assert.ok(promptPlaceholder("image", sub).endsWith(`\n${PROMPT_DISCOVER_TIP}`), sub);
 });
 
-test("promptPlaceholder: chain has no placeholder", () => {
-  assert.equal(promptPlaceholder("chain", "t2i"), "");
+test("promptPlaceholder: removed modes use the T2V example", () => {
+  for (const mode of REMOVED_MODES) assert.equal(promptPlaceholder(mode, "t2i"), promptPlaceholder("t2v", "t2i"), mode);
 });
 
 test("promptPlaceholder: image sub-modes differ and fall back to text to image", () => {
@@ -2336,7 +2331,7 @@ test("promptPlaceholder: reference labels match each mode's syntax", () => {
 });
 
 test("promptPlaceholder: examples stay short and plain", () => {
-  const all = [...PLACEHOLDER_MODES.map((m) => PROMPT_PLACEHOLDERS[m]), ...IMAGE_SUBS.map((s) => PROMPT_PLACEHOLDERS.image[s])];
+  const all = [...PLACEHOLDER_MODES.map((m) => PROMPT_PLACEHOLDERS[m]), ...["t2i", "edit", "refmix"].map((s) => PROMPT_PLACEHOLDERS.image[s]), PROMPT_PLACEHOLDERS.imageH3i.sheet];
   for (const ex of all) {
     assert.ok(ex.length <= 115, `too long for the box (${ex.length}): ${ex}`);
     assert.ok(!/[\n—–]/.test(ex), `no newline or long dash: ${ex}`);
@@ -2353,7 +2348,7 @@ test("bundle mirrors promptPlaceholder and covers every mode", () => {
   const bundled = new Function(`${bundle.slice(start, end + 2)}\nreturn promptPlaceholder;`)();
   const modesBlock = bundle.slice(bundle.indexOf("const MODES"), bundle.indexOf("];", bundle.indexOf("const MODES")));
   const keys = [...modesBlock.matchAll(/key:"(\w+)"/g)].map((m) => m[1]);
-  assert.ok(keys.length >= 10, "the mode list must be readable from the bundle");
+  assert.equal(keys.length, 6, "the mode list must be readable from the bundle");
   for (const key of [...keys, "unknown"]) {
     for (const sub of [...IMAGE_SUBS, "bad"]) {
       assert.equal(bundled(key, sub), promptPlaceholder(key, sub), `${key}/${sub} drifted from h3_helpers.mjs`);
@@ -2367,8 +2362,9 @@ test("bundle wires the prompt placeholder without touching the prompt value", ()
   assert.ok(bundle.includes('},{className:"h3-prompt-ta"});'), "the prompt textarea must carry the placeholder class");
   assert.ok(bundle.includes(".h3-prompt-ta::placeholder{color:var(--h3-tx2);opacity:.8;}"), "the placeholder must use the muted color");
   assert.ok(bundle.includes(".h3-prompt-ta:placeholder-shown{overflow:hidden;}"), "the empty box must not show a scrollbar for the hint");
-  assert.ok(bundle.includes("promptTA.placeholder=promptPlaceholder(S.mode,S.imgSub);"), "the placeholder must follow mode and image sub-mode");
-  assert.ok(bundle.includes("persist();_renderImgRefs();_updPromptPh();"), "changing the image sub-mode must refresh the placeholder");
+  assert.ok(bundle.includes("promptTA.placeholder=promptPlaceholder(S.mode,S.imgSub,_imgEngine());"), "the placeholder must follow mode, image sub-mode and engine");
+  assert.ok(bundle.includes("persist();_syncImgEngine();"), "changing the image sub-mode must refresh the placeholder");
+  assert.ok(/_renderImgRefs\(\);[\s\S]{0,400}_updPromptPh\(\);/.test(bundle), "the engine sync must refresh the placeholder");
   assert.ok(bundle.includes('tx(modeDesc, MODE_DESC[S.mode]||"");\n        _updPromptPh();'), "switching modes must refresh the placeholder");
   assert.ok(bundle.includes("tx(pCharsEl, `${promptTA.value.length} chars`)"), "the counter must count typed text only");
   assert.ok(!/=\s*promptTA\.placeholder/.test(bundle), "the placeholder must never be read back as a prompt");
@@ -2415,4 +2411,637 @@ test("bundle disables output actions with no output", () => {
   assert.ok(bundle.includes("outputGone(_curItem,d.videos,mediaKey)"), "a refreshed gallery must drop a deleted output from the preview");
   const show = bundle.indexOf("const _showVideo=(item,fromFinish)=>{");
   assert.ok(show > 0 && bundle.slice(show, show + 120).includes("_syncOutActs();"), "showing an output must enable the actions");
+});
+
+test("library Use in R2V adds the clip to the R2V reference list", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  const start = bundle.indexOf("const _libUseIn=async(target)=>{");
+  assert.ok(start > 0, "the bundle must define _libUseIn");
+  const body = bundle.slice(start, bundle.indexOf("const _renderLibrary=", start));
+  const sw = body.indexOf('_switchMode("r2v");');
+  const push = body.indexOf("S.refVideos.push(");
+  assert.ok(sw > 0 && push > sw, "switch to R2V before adding the clip, or it lands in the old mode's list");
+  assert.ok(body.includes('if(S.mode!=="r2v")'), "a blocked mode switch must stop before adding the clip");
+  assert.ok(body.slice(push).includes("_renderRefs();"), "the R2V reference list must redraw with the new clip");
+});
+
+test("model refresh keeps the auto-picked models", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  const start = bundle.indexOf("const _loadModels=async()=>{");
+  assert.ok(start > 0, "the bundle must define _loadModels");
+  const body = bundle.slice(start, bundle.indexOf("const _loadConfig=", start));
+  const sync = body.indexOf('["unetT2V","unetR2V","unetImg","clip","vaeVideo","vaeAudio","vaeImg"].forEach(k=>modelDDs[k].set(S.models[k]));');
+  const refresh = body.indexOf("modelDDs.unetT2V.updateItems(");
+  assert.ok(sync > 0 && refresh > sync, "sync the model dropdowns to the picked models before updateItems, or it resets them to the first file");
+  assert.ok(body.includes('_pickModel(vidVaes,"minimax_h3_video_vae")') && body.includes('_pickModel(vidVaes,"minimax_h3_audio_vae")'), "VAE auto-pick must not match other models' video or audio VAEs");
+});
+
+const H3I_TEMPLATE = JSON.parse(readFileSync(resolve(root, "workflows", "image_h3i.json"), "utf8"));
+const H3I_DIFFUSION = [
+  "MiniMaxH3\\F2F\\minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+  "MiniMaxH3\\I2V\\minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+  "minimax_h3_image_pruned_w4a8.safetensors",
+  "minimax_h3_image_pruned_int8_convrot.safetensors",
+];
+const H3I_VAES = ["MiniMaxH3\\minimax_h3_video_vae_fp16.safetensors", "minimax_h3_image_vae_fp16.safetensors"];
+const H3I_OPTS = { prompt: "A fox", unet: "u.safetensors", clip: "c.safetensors", vae: "v.safetensors", seed: 7, ratio: 1, mp: 4, loras: [] };
+
+function assertLinksResolve(wf) {
+  for (const [id, node] of Object.entries(wf)) {
+    for (const [key, value] of Object.entries(node.inputs)) {
+      if (Array.isArray(value)) assert.ok(wf[value[0]], `${id}.${key} points at missing node ${value[0]}`);
+    }
+  }
+}
+
+test("H3-Image megapixel sizing: the five choices land on the model's grid", () => {
+  assert.deepEqual(H3I_MPS, [1, 2, 4, 8, 16]);
+  assert.equal(H3I_DEFAULT_MP, 4);
+  const sides = { 1: 1024, 2: 1448, 4: 2048, 8: 2896, 16: 4096 };
+  for (const mp of H3I_MPS) {
+    const c = h3ImageCanvas(1, mp);
+    assert.equal(c.width % 32, 0);
+    assert.equal(c.height % 32, 0);
+    assert.ok(Math.abs(c.width - sides[mp]) <= 32, `${mp} MP width ${c.width}`);
+    assert.equal(c.width, c.height);
+  }
+  assert.deepEqual(h3ImageCanvas(1, 4), { width: 2048, height: 2048 });
+});
+
+test("H3-Image megapixel sizing: ratios keep the area close to the choice", () => {
+  for (const ratio of [16 / 9, 9 / 16, 4 / 3, 3 / 4, 3 / 2, 2 / 3, 21 / 9]) {
+    for (const mp of H3I_MPS) {
+      const c = h3ImageCanvas(ratio, mp);
+      const area = (c.width * c.height) / 1048576;
+      assert.ok(Math.abs(area - mp) / mp < 0.06, `${ratio} at ${mp} MP gave ${area}`);
+      assert.ok(c.width % 32 === 0 && c.height % 32 === 0);
+      assert.ok(Math.abs(c.width / c.height - ratio) / ratio < 0.06);
+    }
+  }
+  assert.deepEqual(h3ImageCanvas(16 / 9, 4), { width: 2720, height: 1536 });
+});
+
+test("H3-Image megapixel sizing: bad input falls back to the default", () => {
+  assert.equal(h3ImageMP(3), 4);
+  assert.equal(h3ImageMP("8"), 8);
+  assert.equal(h3ImageMP(undefined), 4);
+  assert.equal(h3ImageMP(NaN), 4);
+  assert.deepEqual(h3ImageCanvas(NaN, 99), { width: 2048, height: 2048 });
+  assert.deepEqual(h3ImageCanvas(-2, 1), { width: 1024, height: 1024 });
+  const wide = h3ImageCanvas(1000, 16);
+  assert.ok(wide.width <= 16384 && wide.height >= 32);
+});
+
+test("H3-Image files are found by exact name, in subfolders too, and never fall back to video files", () => {
+  const found = h3ImageModels(H3I_DIFFUSION, H3I_VAES);
+  assert.equal(found.unet, "minimax_h3_image_pruned_int8_convrot.safetensors");
+  assert.equal(found.vae, "minimax_h3_image_vae_fp16.safetensors");
+  const video = h3ImageModels(H3I_DIFFUSION.slice(0, 2), H3I_VAES.slice(0, 1));
+  assert.deepEqual(video, { unet: "", vae: "" });
+  assert.deepEqual(h3ImageModels([], []), { unet: "", vae: "" });
+  assert.deepEqual(h3ImageModels(undefined, null), { unet: "", vae: "" });
+  const nested = h3ImageModels(["Image\\minimax_h3_image_pruned_int8_convrot.safetensors"], ["Image/minimax_h3_image_vae_fp16.safetensors"]);
+  assert.equal(nested.unet, "Image\\minimax_h3_image_pruned_int8_convrot.safetensors");
+  assert.equal(nested.vae, "Image/minimax_h3_image_vae_fp16.safetensors");
+});
+
+test("H3-Image files: a valid choice is kept, a video file choice is replaced", () => {
+  const keep = h3ImageModels(H3I_DIFFUSION, H3I_VAES, "minimax_h3_image_pruned_w4a8.safetensors", "");
+  assert.equal(keep.unet, "minimax_h3_image_pruned_w4a8.safetensors");
+  const swap = h3ImageModels(H3I_DIFFUSION, H3I_VAES, H3I_DIFFUSION[0], H3I_VAES[0]);
+  assert.equal(swap.unet, "minimax_h3_image_pruned_int8_convrot.safetensors");
+  assert.equal(swap.vae, "minimax_h3_image_vae_fp16.safetensors");
+  const w4 = h3ImageModels(["minimax_h3_image_pruned_bf16.safetensors", "minimax_h3_image_pruned_w4a8.safetensors"], H3I_VAES);
+  assert.equal(w4.unet, "minimax_h3_image_pruned_w4a8.safetensors");
+});
+
+test("H3-Image engine: needs the node and both files, otherwise Studio is the only engine", () => {
+  const ok = h3ImageEngine({ hasNode: true, diffusion: H3I_DIFFUSION, vaes: H3I_VAES });
+  assert.equal(ok.available, true);
+  assert.equal(resolveImageEngine("auto", ok), "h3i");
+  assert.equal(resolveImageEngine("h3i", ok), "h3i");
+  assert.equal(resolveImageEngine("studio", ok), "studio");
+  const noNode = h3ImageEngine({ hasNode: false, diffusion: H3I_DIFFUSION, vaes: H3I_VAES });
+  assert.deepEqual([noNode.available, noNode.reason], [false, "node"]);
+  const noFiles = h3ImageEngine({ hasNode: true, diffusion: H3I_DIFFUSION.slice(0, 2), vaes: H3I_VAES });
+  assert.deepEqual([noFiles.available, noFiles.reason], [false, "files"]);
+  const noVae = h3ImageEngine({ hasNode: true, diffusion: H3I_DIFFUSION, vaes: H3I_VAES.slice(0, 1) });
+  assert.equal(noVae.available, false);
+  for (const avail of [noNode, noFiles, noVae, null, undefined]) {
+    for (const pref of ["auto", "h3i", "studio"]) assert.equal(resolveImageEngine(pref, avail), "studio");
+  }
+});
+
+test("H3-Image engine notes explain what is missing", () => {
+  assert.equal(h3ImageNote({ available: true }), "");
+  assert.equal(h3ImageNote(null), "");
+  assert.ok(h3ImageNote({ available: false, reason: "node" }).includes("0.45"));
+  const files = h3ImageNote({ available: false, reason: "files" });
+  assert.ok(files.includes("minimax_h3_image_pruned_int8_convrot"));
+  assert.ok(files.includes("minimax_h3_image_vae_fp16"));
+});
+
+test("H3-Image prompts turn @ImageN into <Picture N>", () => {
+  assert.equal(h3ImagePrompt("The woman from @Image1 in the outfit from @image2"), "The woman from <Picture 1> in the outfit from <Picture 2>");
+  assert.equal(h3ImagePrompt("keep <Picture 3>"), "keep <Picture 3>");
+  assert.equal(h3ImagePrompt(undefined), "");
+});
+
+test("H3-Image template: text to image patches the graph and adds no pictures", () => {
+  const { wf, width, height } = h3ImagePatch(H3I_TEMPLATE, { ...H3I_OPTS, sub: "t2i", refs: ["ignored.png"], ratio: 16 / 9 });
+  assertLinksResolve(wf);
+  assert.equal(wf["1"].inputs.unet_name, "u.safetensors");
+  assert.equal(wf["2"].inputs.clip_name, "c.safetensors");
+  assert.equal(wf["2"].inputs.type, "minimax");
+  assert.equal(wf["3"].inputs.vae_name, "v.safetensors");
+  assert.equal(wf["4"].inputs.prompt, "A fox");
+  assert.equal(wf["4"].inputs.width, 2720);
+  assert.equal(wf["4"].inputs.height, 1536);
+  assert.deepEqual([width, height], [2720, 1536]);
+  assert.equal(wf["6"].inputs.seed, 7);
+  assert.equal(wf["6"].inputs.steps, 6);
+  assert.equal(wf["6"].inputs.cfg, 1);
+  assert.deepEqual(wf["6"].inputs.model, ["1", 0]);
+  assert.ok(!Object.values(wf).some((n) => n.class_type === "LoadImage"));
+  assert.ok(!Object.keys(wf["4"].inputs).some((k) => k.startsWith("images.")));
+  assert.notEqual(H3I_TEMPLATE["4"].inputs.prompt, "A fox", "the template must not be changed in place");
+});
+
+test("H3-Image template: edit scales image 1 to the megapixels and sizes the canvas from it", () => {
+  const { wf } = h3ImagePatch(H3I_TEMPLATE, { ...H3I_OPTS, sub: "edit", refs: ["a.png", "b.png"], mp: 8, prompt: "Make <Picture 1> red" });
+  assertLinksResolve(wf);
+  const loads = Object.values(wf).filter((n) => n.class_type === "LoadImage");
+  assert.equal(loads.length, 1);
+  assert.equal(loads[0].inputs.image, "a.png");
+  assert.equal(wf["201"].class_type, "ImageScaleToTotalPixels");
+  assert.equal(wf["201"].inputs.megapixels, 8);
+  assert.equal(wf["201"].inputs.upscale_method, "lanczos");
+  assert.equal(wf["201"].inputs.resolution_steps, 32);
+  assert.equal(wf["202"].class_type, "GetImageSize");
+  assert.deepEqual(wf["4"].inputs.width, ["202", 0]);
+  assert.deepEqual(wf["4"].inputs.height, ["202", 1]);
+  assert.deepEqual(wf["4"].inputs["images.image_1"], ["201", 0]);
+  assert.equal(wf["4"].inputs["images.image_2"], undefined);
+});
+
+test("H3-Image template: edit without a source falls back to a plain canvas", () => {
+  const { wf } = h3ImagePatch(H3I_TEMPLATE, { ...H3I_OPTS, sub: "edit", refs: [] });
+  assert.equal(wf["4"].inputs.width, 2048);
+  assert.ok(!Object.values(wf).some((n) => n.class_type === "LoadImage"));
+});
+
+test("H3-Image template: reference mix numbers every picture and keeps an explicit canvas", () => {
+  const refs = Array.from({ length: 11 }, (_, i) => `r${i}.png`);
+  const { wf } = h3ImagePatch(H3I_TEMPLATE, { ...H3I_OPTS, sub: "refmix", refs, ratio: 3 / 2, mp: 2, prompt: "The woman from @Image1" });
+  assertLinksResolve(wf);
+  const cond = wf["4"].inputs;
+  assert.equal(cond.prompt, "The woman from <Picture 1>");
+  for (let i = 1; i <= 9; i++) {
+    const link = cond[`images.image_${i}`];
+    assert.equal(wf[link[0]].inputs.image, `r${i - 1}.png`, `picture ${i}`);
+  }
+  assert.equal(cond["images.image_10"], undefined);
+  assert.deepEqual([cond.width, cond.height], [1760, 1184]);
+  assert.ok(!Object.values(wf).some((n) => n.class_type === "ImageScaleToTotalPixels"));
+});
+
+test("H3-Image template: LoRAs chain model only and disabled ones are skipped", () => {
+  const loras = [
+    { name: "a.safetensors", strength: 0.8, enabled: true },
+    { name: "off.safetensors", strength: 1, enabled: false },
+    { name: "b.safetensors", strength: 1.2 },
+    { name: "", strength: 1 },
+  ];
+  const { wf } = h3ImagePatch(H3I_TEMPLATE, { ...H3I_OPTS, sub: "t2i", refs: [], loras });
+  assertLinksResolve(wf);
+  assert.deepEqual(wf["100"].inputs.model, ["1", 0]);
+  assert.equal(wf["100"].class_type, "LoraLoaderModelOnly");
+  assert.equal(wf["100"].inputs.strength_model, 0.8);
+  assert.deepEqual(wf["101"].inputs.model, ["100", 0]);
+  assert.equal(wf["101"].inputs.lora_name, "b.safetensors");
+  assert.equal(wf["102"], undefined);
+  assert.deepEqual(wf["6"].inputs.model, ["101", 0]);
+});
+
+test("the bundle mirror of the H3-Image helpers matches h3_helpers", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  const start = bundle.indexOf("const H3I_MPS =");
+  const end = bundle.indexOf("\nconst MODE_HINTS");
+  assert.ok(start > 0 && end > start, "bundle must declare the mirror");
+  const mirror = new Function(`${bundle.slice(start, end)}\nreturn { H3I_MPS, H3I_DEFAULT_MP, h3ImageMP, h3ImageCanvas, h3ImageModels, h3ImageEngine, resolveImageEngine, h3ImageNote, h3ImagePrompt, h3ImagePatch, isH3ImageFile, h3ImageUnetItems, h3ImageVaeItems, h3VideoModels, h3PickModel, h3ImageProbe, h3ImageEnginePref, h3ImageSizeLabel, h3ImageStackKey, h3LoraList, h3LoraRows, h3ImageLoraStore, h3ImageLoraLoad, h3ImageSaved, H3I_SHEET_RATIO, h3ImageSubAvailable, h3ImageSheetNote, h3ImageSheetPrompt };`)();
+  assert.deepEqual(mirror.H3I_MPS, H3I_MPS);
+  assert.equal(mirror.H3I_DEFAULT_MP, H3I_DEFAULT_MP);
+  for (const mp of [1, 2, 4, 8, 16, 3, NaN]) for (const r of [1, 16 / 9, 9 / 16, 0, NaN]) assert.deepEqual(mirror.h3ImageCanvas(r, mp), h3ImageCanvas(r, mp));
+  assert.deepEqual(mirror.h3ImageModels(H3I_DIFFUSION, H3I_VAES, H3I_DIFFUSION[2]), h3ImageModels(H3I_DIFFUSION, H3I_VAES, H3I_DIFFUSION[2]));
+  const eng = { hasNode: true, diffusion: H3I_DIFFUSION, vaes: H3I_VAES };
+  assert.deepEqual(mirror.h3ImageEngine(eng), h3ImageEngine(eng));
+  assert.deepEqual(mirror.h3ImageEngine({ ...eng, hasNode: false }), h3ImageEngine({ ...eng, hasNode: false }));
+  assert.equal(mirror.resolveImageEngine("auto", mirror.h3ImageEngine(eng)), "h3i");
+  assert.equal(mirror.h3ImageNote({ available: false, reason: "files" }), h3ImageNote({ available: false, reason: "files" }));
+  assert.equal(mirror.h3ImagePrompt("@Image2 and @Image10"), h3ImagePrompt("@Image2 and @Image10"));
+  assert.deepEqual(mirror.h3ImageEngine({ ...eng, hasNode: false, probeFailed: true }), h3ImageEngine({ ...eng, hasNode: false, probeFailed: true }));
+  assert.equal(mirror.h3ImageNote({ available: false, reason: "probe" }), h3ImageNote({ available: false, reason: "probe" }));
+  const mixed = [...H3I_DIFFUSION, "other\\unet.safetensors"];
+  assert.deepEqual(mirror.h3VideoModels(mixed), h3VideoModels(mixed));
+  assert.deepEqual(mirror.h3ImageUnetItems(mixed), h3ImageUnetItems(mixed));
+  assert.deepEqual(mirror.h3ImageVaeItems(H3I_VAES), h3ImageVaeItems(H3I_VAES));
+  assert.equal(mirror.h3PickModel(H3I_DIFFUSION, "fl2va"), h3PickModel(H3I_DIFFUSION, "fl2va"));
+  assert.equal(mirror.h3PickModel(mixed, "ref2va"), h3PickModel(mixed, "ref2va"));
+  for (const answer of [{ ok: true, body: { MiniMaxH3ImageConditioning: {} } }, { ok: true, body: {} }, { ok: false }, null]) {
+    for (const prev of [{ found: true, done: true }, { found: false, done: false }]) assert.deepEqual(mirror.h3ImageProbe(prev, answer), h3ImageProbe(prev, answer));
+  }
+  assert.equal(mirror.h3ImageEnginePref("auto", "studio", { available: false }), h3ImageEnginePref("auto", "studio", { available: false }));
+  assert.equal(mirror.h3ImageEnginePref("auto", "studio", { available: true }), h3ImageEnginePref("auto", "studio", { available: true }));
+  assert.equal(mirror.h3ImageSizeLabel(0, 0), h3ImageSizeLabel(0, 0));
+  assert.equal(mirror.h3ImageStackKey("image", "h3i"), h3ImageStackKey("image", "h3i"));
+  const store = { mode: [{ name: "a" }], h3i: [{ name: "b" }] };
+  assert.deepEqual(mirror.h3ImageLoraStore("h3i", [{ name: "c" }], store), h3ImageLoraStore("h3i", [{ name: "c" }], store));
+  assert.deepEqual(mirror.h3ImageLoraLoad("h3i", store), h3ImageLoraLoad("h3i", store));
+  assert.deepEqual(mirror.h3ImageSaved({ imgEngine: "x", imgH3MP: "7", imgH3Aspect: "constructor", imgH3Loras: [{ name: "q" }, null] }, ["1:1"]), h3ImageSaved({ imgEngine: "x", imgH3MP: "7", imgH3Aspect: "constructor", imgH3Loras: [{ name: "q" }, null] }, ["1:1"]));
+  for (const sub of ["t2i", "edit", "refmix", "sheet"]) {
+    for (const style of ["ref", "real"]) {
+      const o = { ...H3I_OPTS, sub, style, refs: ["a.png", "b.png"], loras: [{ name: "l.safetensors", strength: 1 }] };
+      assert.deepEqual(mirror.h3ImagePatch(H3I_TEMPLATE, o), h3ImagePatch(H3I_TEMPLATE, o));
+    }
+  }
+  assert.equal(mirror.H3I_SHEET_RATIO, H3I_SHEET_RATIO);
+  for (const style of ["ref", "real", undefined]) {
+    for (const count of [0, 1, 2, 9, 12, NaN]) assert.equal(mirror.h3ImageSheetPrompt("Mara @Image1", count, style), h3ImageSheetPrompt("Mara @Image1", count, style));
+  }
+  for (const sub of ["t2i", "sheet"]) for (const e of ["h3i", "studio"]) assert.equal(mirror.h3ImageSubAvailable(sub, e), h3ImageSubAvailable(sub, e));
+  for (const avail of [{ available: true }, { available: false, reason: "files" }, null]) {
+    for (const pref of ["auto", "studio", "h3i"]) assert.equal(mirror.h3ImageSheetNote(avail, pref), h3ImageSheetNote(avail, pref));
+  }
+  for (const saved of [{ sheetStyle: "real" }, { chsStyle: "real" }, { sheetStyle: "ref", chsStyle: "real" }, {}]) {
+    assert.deepEqual(mirror.h3ImageSaved(saved, ["1:1"]), h3ImageSaved(saved, ["1:1"]));
+  }
+});
+
+test("promptPlaceholder: H3-Image prompts use <Picture N> and Studio keeps @ImageN", () => {
+  for (const sub of IMAGE_SUBS) {
+    const h3 = promptPlaceholder("image", sub, "h3i");
+    assert.ok(h3.endsWith(`\n${PROMPT_DISCOVER_TIP}`), sub);
+    assert.ok(!h3.includes("@Image"), sub);
+    assert.equal(promptPlaceholder("image", sub, "studio"), promptPlaceholder("image", sub));
+    assert.ok(!promptPlaceholder("image", sub).includes("<Picture"), sub);
+  }
+  assert.ok(promptPlaceholder("image", "edit", "h3i").includes("<Picture 1>"));
+  assert.equal(promptPlaceholder("image", "nope", "h3i"), promptPlaceholder("image", "t2i", "h3i"));
+  assert.equal(promptPlaceholder("t2v", "edit", "h3i"), promptPlaceholder("t2v", "t2i"));
+});
+
+test("bundle wires the Image engine choice", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes('imageH3i:"image_h3i.json"'), "the H3-Image template must be mapped");
+  assert.ok(bundle.includes("const _buildImageH3I=async()=>"), "the H3-Image builder must exist");
+  assert.ok(bundle.includes('if(_imgEngine()==="h3i") return _buildImageH3I();'), "the image build must branch on the engine");
+  assert.ok(bundle.includes("/object_info/MiniMaxH3ImageConditioning"), "the engine must probe the native node");
+  assert.ok(bundle.includes("h3ImageEngine({hasNode:_imgNodeFound"), "availability must need the node and the files");
+  assert.ok(bundle.includes('"image_h3i"'), "Discover must use the H3-Image presets");
+  assert.ok(bundle.includes("const imgEngDD=DD("), "the Engine dropdown must exist");
+  assert.ok(bundle.includes("const imgH3MPDD=DD("), "the megapixel dropdown must exist");
+  assert.ok(bundle.includes('"Image (H3-Image)"'), "the card title must follow the engine");
+  assert.ok(bundle.includes("...h3ImageSaved(saved,Object.keys(IMG_ASPECT_RATIOS)),"), "the engine choice must be restored from saved state");
+  assert.ok(bundle.includes("h3ImageProbe({found:_imgNodeFound,done:_imgDetectDone},answer)"), "the probe result must go through the shared helper");
+  assert.ok(bundle.includes("S.imgEngine=h3ImageEnginePref(S.imgEngine,"), "a click must go through the engine preference helper");
+  assert.ok(bundle.includes("const _pickModel=h3PickModel;"), "video picks must use the strict picker");
+  assert.ok(bundle.includes("h3VideoModels(_M.diffusion)"), "video slots must not list or pick H3-Image files");
+  assert.ok(bundle.includes("h3ImageLoraStore(_loraKey,S.loras"), "the H3-Image LoRA stack must be kept apart");
+  assert.ok(bundle.includes("h3ImageSizeLabel(run.imgLastW,run.imgLastH)"), "history must not invent a size for an unknown source");
+});
+
+test("the Studio image template stays on the Studio nodes", () => {
+  const studio = JSON.parse(readFileSync(resolve(root, "workflows", "image.json"), "utf8"));
+  const classes = Object.values(studio).map((n) => n.class_type);
+  assert.ok(classes.includes("H3StudioDirector"));
+  assert.ok(!classes.includes("MiniMaxH3ImageConditioning"));
+});
+
+const H3I_IMAGE_ONLY = ["minimax_h3_image_pruned_w4a8.safetensors", "MiniMaxH3\\minimax_h3_image_pruned_int8_convrot.safetensors"];
+const H3I_IMAGE_ONLY_VAES = ["minimax_h3_image_vae_fp16.safetensors"];
+
+test("finding 1: a failed object_info probe never settles the node as missing", () => {
+  const fresh = { found: false, done: false };
+  const failed = h3ImageProbe(fresh, { ok: false });
+  assert.deepEqual(failed, { found: false, done: false, failed: true });
+  const ok = h3ImageProbe(failed, { ok: true, body: { MiniMaxH3ImageConditioning: { input: {} } } });
+  assert.deepEqual(ok, { found: true, done: true, failed: false });
+  assert.deepEqual(h3ImageProbe(fresh, { ok: true, body: {} }), { found: false, done: true, failed: false });
+  assert.deepEqual(h3ImageProbe(fresh, { ok: true, body: null }), { found: false, done: true, failed: false });
+  assert.deepEqual(h3ImageProbe(fresh, null), { found: false, done: false, failed: true });
+});
+
+test("finding 1: a later failed probe keeps a settled answer and a retry can settle it", () => {
+  const settled = h3ImageProbe({ found: false, done: false }, { ok: true, body: { MiniMaxH3ImageConditioning: {} } });
+  assert.deepEqual(h3ImageProbe(settled, { ok: false }), { found: true, done: true, failed: true });
+  const missing = h3ImageProbe({ found: false, done: false }, { ok: true, body: {} });
+  assert.deepEqual(h3ImageProbe(missing, { ok: false }), { found: false, done: true, failed: true });
+  assert.deepEqual(h3ImageProbe(missing, { ok: true, body: { MiniMaxH3ImageConditioning: {} } }), { found: true, done: true, failed: false });
+});
+
+test("finding 1: a probe failure does not tell the user to update ComfyUI", () => {
+  const base = { diffusion: H3I_DIFFUSION, vaes: H3I_VAES };
+  const probe = h3ImageEngine({ ...base, hasNode: false, probeFailed: true });
+  assert.equal(probe.available, false);
+  assert.equal(probe.reason, "probe");
+  const note = h3ImageNote(probe);
+  assert.ok(note.length > 0);
+  assert.ok(!/update/i.test(note) && !/0\.45/.test(note), note);
+  assert.ok(/Refresh models/.test(note));
+  const missing = h3ImageNote(h3ImageEngine({ ...base, hasNode: false }));
+  assert.ok(/Update ComfyUI/.test(missing));
+  assert.equal(resolveImageEngine("auto", probe), "studio");
+  assert.equal(h3ImageEngine({ ...base, hasNode: true, probeFailed: true }).available, true);
+});
+
+test("finding 2: the Engine click is only remembered while both engines are offered", () => {
+  const off = { available: false, reason: "node" };
+  const on = { available: true, reason: "" };
+  assert.equal(h3ImageEnginePref("auto", "studio", off), "auto");
+  assert.equal(h3ImageEnginePref("auto", "h3i", off), "auto");
+  assert.equal(h3ImageEnginePref(undefined, "studio", off), "auto");
+  assert.equal(h3ImageEnginePref("h3i", "studio", off), "h3i");
+  assert.equal(h3ImageEnginePref("auto", "studio", on), "studio");
+  assert.equal(h3ImageEnginePref("studio", "h3i", on), "h3i");
+  assert.equal(h3ImageEnginePref("auto", "nope", on), "auto");
+  assert.equal(h3ImageEnginePref("auto", "studio", null), "auto");
+  assert.equal(resolveImageEngine(h3ImageEnginePref("auto", "studio", off), on), "h3i", "the H3-Image default still applies after files appear");
+});
+
+test("finding 3: video slots never list or pick H3-Image files", () => {
+  assert.ok(isH3ImageFile("minimax_h3_image_pruned_w4a8.safetensors"));
+  assert.ok(isH3ImageFile("MiniMaxH3\\Image\\MiniMax_H3_Image_VAE_fp16.safetensors"));
+  assert.ok(!isH3ImageFile("MiniMaxH3\\F2F\\minimax_h3_fl2va_pruned_int8_convrot.safetensors"));
+  assert.ok(!isH3ImageFile("MiniMaxH3\\minimax_h3_video_vae_fp16.safetensors"));
+  assert.deepEqual(h3VideoModels(H3I_DIFFUSION), H3I_DIFFUSION.slice(0, 2));
+  assert.deepEqual(h3VideoModels(H3I_VAES), [H3I_VAES[0]]);
+  for (const needle of ["fl2va", "ref2va", "minimax_h3_video_vae", "minimax_h3_audio_vae", "anything"]) {
+    assert.equal(h3PickModel(H3I_IMAGE_ONLY, needle), "", needle);
+    assert.equal(h3PickModel(H3I_IMAGE_ONLY_VAES, needle), "", needle);
+  }
+  assert.equal(h3PickModel(H3I_DIFFUSION, "fl2va"), H3I_DIFFUSION[0]);
+  assert.equal(h3PickModel(H3I_DIFFUSION, "ref2va"), H3I_DIFFUSION[1]);
+  assert.equal(h3PickModel([...H3I_IMAGE_ONLY, "other_h3_thing.safetensors"], "fl2va"), "other_h3_thing.safetensors");
+  assert.equal(h3PickModel([], "fl2va"), "");
+  assert.equal(h3PickModel(undefined, "fl2va"), "");
+});
+
+test("finding 3: image files are still found by the same predicate", () => {
+  assert.deepEqual(h3ImageUnetItems(H3I_DIFFUSION), H3I_DIFFUSION.slice(2));
+  assert.deepEqual(h3ImageVaeItems(H3I_VAES), [H3I_VAES[1]]);
+  assert.deepEqual(h3ImageUnetItems(["x\\Minimax_H3_Image_Pruned.safetensors", "x\\minimax_h3_image_vae_fp16.safetensors"]), ["x\\Minimax_H3_Image_Pruned.safetensors"]);
+  assert.deepEqual(h3ImageUnetItems(["dir_minimax_h3_image\\other.safetensors"]), [], "only the file name counts, not a folder");
+  assert.deepEqual(h3ImageVaeItems(["dir_vae\\minimax_h3_image_x.safetensors"]), [], "a folder named vae does not make a unet a vae");
+  const m = h3ImageModels(H3I_DIFFUSION, H3I_VAES);
+  assert.ok(h3ImageUnetItems(H3I_DIFFUSION).includes(m.unet));
+  assert.ok(h3ImageVaeItems(H3I_VAES).includes(m.vae));
+});
+
+test("finding 4: the first landing on H3-Image starts with an empty LoRA stack", () => {
+  const studio = [{ name: "old_video.safetensors", strength: 0.8, enabled: true }];
+  const saved = h3ImageSaved({}, ["1:1"]);
+  assert.deepEqual(saved.imgH3Loras, []);
+  const rows = h3ImageLoraLoad("h3i", { mode: studio, h3i: saved.imgH3Loras });
+  assert.deepEqual(rows, [{ name: "", strength: 1, enabled: false }]);
+  assert.deepEqual(h3ImageLoraLoad("main", { mode: studio, h3i: [] }).map((l) => l.name), ["old_video.safetensors", ""]);
+});
+
+test("finding 4: each engine keeps its own LoRA stack when you switch", () => {
+  const studio = [{ name: "studio.safetensors", strength: 1, enabled: true }];
+  let store = { mode: studio, h3i: [] };
+  const h3Loras = [{ name: "h3_image.safetensors", strength: 0.6, enabled: true }];
+  store = h3ImageLoraStore("h3i", h3Loras, store);
+  assert.deepEqual(store.mode, studio, "editing the H3-Image stack leaves the Studio stack alone");
+  assert.deepEqual(store.h3i, h3Loras);
+  store = h3ImageLoraStore("main", h3ImageLoraLoad("main", store), store);
+  assert.deepEqual(store.mode, studio);
+  assert.deepEqual(store.h3i, h3Loras, "switching back keeps the H3-Image stack too");
+  assert.deepEqual(h3ImageLoraLoad("h3i", store).map((l) => l.name), ["h3_image.safetensors", ""]);
+  const copy = h3ImageLoraStore("h3i", h3Loras, store);
+  copy.h3i[0].strength = 9;
+  assert.equal(h3Loras[0].strength, 0.6, "stacks are copies");
+});
+
+test("finding 4: the stack key follows mode and engine", () => {
+  assert.equal(h3ImageStackKey("image", "h3i"), "h3i");
+  assert.equal(h3ImageStackKey("image", "studio"), "main");
+  assert.equal(h3ImageStackKey("t2v", "h3i"), "main");
+  assert.deepEqual(h3LoraList([{ name: "a" }, null, {}, { name: "" }, "x"]), [{ name: "a" }]);
+  assert.deepEqual(h3LoraRows(undefined), [{ name: "", strength: 1, enabled: false }]);
+});
+
+test("saved Image engine state is normalised", () => {
+  const keys = Object.keys(IMG_ASPECT_RATIOS);
+  assert.deepEqual(h3ImageSaved(undefined, keys), { imgEngine: "auto", imgH3MP: 4, imgH3Aspect: "1:1", imgH3Loras: [], sheetStyle: "ref" });
+  assert.deepEqual(h3ImageSaved({ imgEngine: "bogus", imgH3MP: "7", imgH3Aspect: "constructor" }, keys), { imgEngine: "auto", imgH3MP: 4, imgH3Aspect: "1:1", imgH3Loras: [], sheetStyle: "ref" });
+  assert.equal(h3ImageSaved({ imgEngine: "studio" }, keys).imgEngine, "studio");
+  assert.equal(h3ImageSaved({ imgEngine: "h3i" }, keys).imgEngine, "h3i");
+  assert.equal(h3ImageSaved({ imgH3MP: "8" }, keys).imgH3MP, 8);
+  assert.equal(h3ImageSaved({ imgH3Aspect: keys[2] }, keys).imgH3Aspect, keys[2]);
+  assert.equal(h3ImageSaved({ imgH3Aspect: "toString" }, keys).imgH3Aspect, "1:1");
+  assert.deepEqual(h3ImageSaved({ imgH3Loras: "nope" }, keys).imgH3Loras, []);
+});
+
+test("nit: an unknown edit source size is not recorded as a canvas size", () => {
+  assert.equal(h3ImageSizeLabel(2368, 1760), "2368x1760");
+  assert.equal(h3ImageSizeLabel(0, 0), "source size");
+  assert.equal(h3ImageSizeLabel(undefined, undefined), "source size");
+  assert.equal(h3ImageSizeLabel(NaN, 1024), "source size");
+});
+
+test("the bundle copy of the prompt placeholders matches h3_helpers", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  const start = bundle.indexOf("const PROMPT_DISCOVER_TIP=");
+  const end = bundle.indexOf("\nconst TEMPLATES");
+  assert.ok(start > 0 && end > start, "bundle must declare the placeholders");
+  const copy = new Function(`${bundle.slice(start, end)}\nreturn { PROMPT_DISCOVER_TIP, PROMPT_PLACEHOLDERS, promptPlaceholder };`)();
+  assert.equal(copy.PROMPT_DISCOVER_TIP, PROMPT_DISCOVER_TIP);
+  assert.deepEqual(copy.PROMPT_PLACEHOLDERS, PROMPT_PLACEHOLDERS);
+  const modes = [...Object.keys(PROMPT_PLACEHOLDERS).filter((k) => k !== "image" && k !== "imageH3i"), "image", ...REMOVED_MODES, "old_mode", "__proto__", "toString", undefined];
+  for (const mode of modes) {
+    for (const sub of ["t2i", "edit", "refmix", "nope", "constructor", undefined]) {
+      for (const engine of [undefined, "studio", "h3i"]) {
+        assert.equal(copy.promptPlaceholder(mode, sub, engine), promptPlaceholder(mode, sub, engine), `${mode}/${sub}/${engine}`);
+      }
+    }
+  }
+});
+
+const SHEET_REFS = ["a.png", "b.png", "c.png"];
+
+test("character sheet: the sub-mode builds a 3:2 sheet and its own prompt from the pictures", () => {
+  const { wf, width, height } = h3ImagePatch(H3I_TEMPLATE, { ...H3I_OPTS, sub: "sheet", style: "ref", refs: SHEET_REFS, ratio: 16 / 9, mp: 4, prompt: "Mara, an elf ranger" });
+  assert.equal(H3I_SHEET_RATIO, 1.5);
+  assert.deepEqual({ width, height }, { width: 2496, height: 1664 });
+  assert.equal(wf["4"].inputs.width, 2496);
+  assert.equal(wf["4"].inputs.height, 1664);
+  assert.deepEqual(["200", "201", "202"].map((id) => wf[id].inputs.image), SHEET_REFS);
+  assert.deepEqual(wf["4"].inputs["images.image_3"], ["202", 0]);
+  assert.equal(wf["4"].inputs["images.image_4"], undefined);
+  const prompt = wf["4"].inputs.prompt;
+  assert.ok(prompt.startsWith("A professional character turnaround reference sheet. <Picture 1>, <Picture 2> and <Picture 3> all show one and the same character: Mara, an elf ranger."));
+  assert.ok(prompt.includes("LEFT BLOCK") && prompt.includes("RIGHT COLUMN"));
+  assert.ok(prompt.includes("Draw every panel in exactly the same visual style as <Picture 1>"));
+  assertLinksResolve(wf);
+});
+
+test("character sheet: the real style swaps the style sentence and the count shapes the picture labels", () => {
+  const real = h3ImageSheetPrompt("A pilot.", 1, "real");
+  assert.ok(real.includes("<Picture 1> shows one and the same character: A pilot. Keep the exact face"));
+  assert.ok(real.includes("photorealistic studio photographs"));
+  assert.ok(!real.includes("same visual style as <Picture 1>"));
+  assert.ok(real.includes("from the picture."));
+  const many = h3ImageSheetPrompt("", 20, "ref");
+  assert.ok(many.includes("<Picture 8> and <Picture 9> all show"));
+  assert.ok(!many.includes("<Picture 10>"));
+  assert.ok(many.includes("one and the same character. Keep"));
+  assert.ok(h3ImageSheetPrompt("x @Image2", 2, "ref").includes("x <Picture 2>."));
+  assert.equal(h3ImageSheetPrompt("a", NaN, "ref"), h3ImageSheetPrompt("a", 1, "ref"));
+});
+
+test("character sheet: other sub-modes keep their own prompt and ratio", () => {
+  const { wf, width, height } = h3ImagePatch(H3I_TEMPLATE, { ...H3I_OPTS, sub: "refmix", style: "real", refs: SHEET_REFS, ratio: 1, mp: 4, prompt: "plain" });
+  assert.equal(wf["4"].inputs.prompt, "plain");
+  assert.deepEqual({ width, height }, { width: 2048, height: 2048 });
+});
+
+test("character sheet: only the H3-Image engine can run it", () => {
+  assert.equal(h3ImageSubAvailable("sheet", "h3i"), true);
+  assert.equal(h3ImageSubAvailable("sheet", "studio"), false);
+  for (const sub of ["t2i", "edit", "refmix"]) for (const e of ["h3i", "studio"]) assert.equal(h3ImageSubAvailable(sub, e), true);
+  assert.equal(h3ImageSheetNote({ available: true }, "auto"), "");
+  assert.equal(h3ImageSheetNote({ available: true }, "h3i"), "");
+  assert.ok(h3ImageSheetNote({ available: true }, "studio").includes("H3-Image"));
+  assert.equal(h3ImageSheetNote({ available: false, reason: "files" }, "auto"), h3ImageNote({ available: false, reason: "files" }));
+});
+
+test("character sheet: the style choice is restored and the old Sheet style carries over", () => {
+  const keys = ["1:1"];
+  assert.equal(h3ImageSaved({}, keys).sheetStyle, "ref");
+  assert.equal(h3ImageSaved({ sheetStyle: "real" }, keys).sheetStyle, "real");
+  assert.equal(h3ImageSaved({ sheetStyle: "junk" }, keys).sheetStyle, "ref");
+  assert.equal(h3ImageSaved({ chsStyle: "real" }, keys).sheetStyle, "real");
+  assert.equal(h3ImageSaved({ sheetStyle: "ref", chsStyle: "real" }, keys).sheetStyle, "ref");
+});
+
+test("character sheet: an old Sheet state opens Image > Character sheet", () => {
+  const old = {
+    mode: "charsheet",
+    prompt: "Mara",
+    refImages: ["a.png", "", "b.png"],
+    refImageSizes: { "a.png": { w: 100, h: 200 } },
+    refVideos: ["v.mp4"],
+    refAudios: ["a.wav"],
+    chsStyle: "real",
+    chsPanels: 4,
+    steps: 25,
+    quality: "high",
+    samplerName: "euler",
+    schedulerName: "linear_quadratic",
+    resolution: "1024x576",
+    duration: 5,
+    loras: [{ name: "x" }],
+    seed: 11,
+    modeSettings: { charsheet: { steps: 25 }, image: { steps: 6, samplerName: "res_multistep" } },
+    fitCfg: { charsheet: { a: 1 }, mask: { b: 2 } },
+  };
+  const out = migrateSavedState(old);
+  assert.equal(out.mode, "image");
+  assert.equal(out.imgSub, "sheet");
+  assert.deepEqual(out.sheetRefs, ["a.png", "b.png"]);
+  assert.equal(out.sheetStyle, "real");
+  assert.equal(out.prompt, "Mara");
+  assert.equal(out.seed, 11);
+  assert.deepEqual(out.imgRefsSize, { "a.png": { w: 100, h: 200 } });
+  assert.deepEqual([out.refImages, out.refVideos, out.refAudios], [[], [], []]);
+  assert.equal(out.steps, 6);
+  assert.equal(out.samplerName, "res_multistep");
+  for (const k of ["quality", "schedulerName", "resolution", "duration", "loras"]) assert.equal(out[k], undefined, k);
+  assert.deepEqual(Object.keys(out.modeSettings), ["image"]);
+  assert.deepEqual(Object.keys(out.fitCfg), ["mask"]);
+  assert.equal(old.mode, "charsheet");
+  assert.equal(old.modeSettings.charsheet.steps, 25);
+  assert.equal(migrateSavedState({ mode: "charsheet", chsStyle: "weird" }).sheetStyle, "ref");
+  assert.deepEqual(migrateSavedState({ mode: "charsheet", refImages: new Array(12).fill("p.png") }).sheetRefs.length, 9);
+  assert.ok(SHEET_RESET_KEYS.includes("steps") && SHEET_RESET_KEYS.includes("loras"));
+});
+
+test("character sheet: other saved states only lose their charsheet entries", () => {
+  const saved = { mode: "r2v", prompt: "p", modeSettings: { charsheet: {}, r2v: { steps: 8 } }, fitCfg: { charsheet: {} } };
+  const out = dropSheetEntries(saved);
+  assert.deepEqual(Object.keys(out.modeSettings), ["r2v"]);
+  assert.deepEqual(out.fitCfg, {});
+  assert.equal(out.mode, "r2v");
+  assert.equal(Object.keys(saved.modeSettings).length, 2);
+  assert.deepEqual(migrateSavedState({ mode: "image", imgSub: "sheet", sheetRefs: ["a.png"] }).sheetRefs, ["a.png"]);
+  assert.deepEqual(sheetStateToImage({ mode: "charsheet" }).sheetRefs, []);
+});
+
+test("character sheet: no Sheet tab, old history and Library entries keep their label", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes('charsheet:"Character Sheet"'), "the Library label for old sheet entries must stay");
+  assert.ok(bundle.includes("if(src.mode===\"charsheet\") return sheetStateToImage(src);"), "an old Sheet state must migrate");
+  assert.ok(!bundle.includes("_buildCharSheet"), "the video Sheet builder is gone");
+  assert.ok(!bundle.includes("TEMPLATES.charsheet"), "the video Sheet template is gone");
+  assert.ok(bundle.includes('sheet:"Character sheet"'), "the Image sub-mode label must exist");
+  assert.ok(bundle.includes("style:S.sheetStyle"), "the style must reach the patch");
+});
+
+test("character sheet: the Sheet video templates are gone and the Discover presets moved", () => {
+  const config = JSON.parse(readFileSync(resolve(root, "config.json"), "utf8"));
+  assert.equal(config.prompt_templates.charsheet, undefined);
+  assert.ok(config.prompt_templates.image_h3i.presets.some((p) => p.name === "Character sheet"));
+  const r2v = config.prompt_templates.r2v.presets.find((p) => p.name === "360 turnaround");
+  assert.ok(r2v, "the R2V Discover list needs the 360 turnaround preset");
+  assert.ok(r2v.prompt.startsWith("subject_definitions:"));
+  assert.ok(r2v.prompt.includes("full 360 degrees"));
+  assert.ok(r2v.note.includes("5 s") && r2v.note.includes("portrait"));
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes("pr.note"), "Discover must show a preset note");
+});
+
+test("character sheet: the migrated Sheet prompt survives the per-mode restore", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  const start = bundle.indexOf("const _restoreModeStateBase=()=>{");
+  assert.ok(start > 0, "the bundle must define _restoreModeStateBase");
+  assert.ok(bundle.slice(start, start + 300).includes("if(ms.prompt!==undefined){ S.prompt=ms.prompt;"), "restore reads the prompt from the mode settings");
+  const out = migrateSavedState({ mode: "charsheet", prompt: "Mara elf", modeSettings: { charsheet: { prompt: "old" }, image: { prompt: "a fox", steps: 6 } } });
+  assert.equal(out.mode, "image");
+  assert.equal(out.prompt, "Mara elf");
+  assert.equal(out.modeSettings[out.mode].prompt, "Mara elf", "the restored prompt must be the Sheet prompt, not the old Image prompt");
+  assert.equal(out.modeSettings.image.steps, 6);
+  assert.equal(out.modeSettings.charsheet, undefined);
+  assert.equal(migrateSavedState({ mode: "charsheet", prompt: "Mara" }).modeSettings.image.prompt, "Mara");
+  assert.equal(migrateSavedState({ mode: "charsheet", prompt: "Mara", modeSettings: 5 }).modeSettings.image.prompt, "Mara");
+  assert.equal(migrateSavedState({ mode: "charsheet", prompt: "Mara", modeSettings: { image: null } }).modeSettings.image.prompt, "Mara");
+  assert.equal(migrateSavedState({ mode: "charsheet", prompt: "", modeSettings: { image: { prompt: "a fox" } } }).modeSettings.image.prompt, "");
+  assert.equal(migrateSavedState({ mode: "charsheet" }).modeSettings.image.prompt, "");
+});
+
+test("character sheet: two pictures read 'both show' and one picture 'shows'", () => {
+  assert.ok(h3ImageSheetPrompt("x", 2, "ref").includes("<Picture 1> and <Picture 2> both show one and the same character"));
+  assert.ok(h3ImageSheetPrompt("x", 3, "ref").includes("<Picture 1>, <Picture 2> and <Picture 3> all show one and the same character"));
+  assert.ok(h3ImageSheetPrompt("x", 1, "ref").includes("<Picture 1> shows one and the same character"));
+});
+
+test("character sheet: the engine switch, the disabled row and the separate picture lists are wired", () => {
+  const bundle = readFileSync(bundlePath, "utf8");
+  assert.ok(bundle.includes('if(S.imgSub==="sheet"&&S.imgEngine==="studio") S.imgSub="refmix";'), "switching the engine to Studio must fall back to Reference Mix");
+  assert.ok(bundle.includes("{label:_imgModeKey.sheet,value:_imgModeKey.sheet,hint:ok?_SHEET_TIP:why,disabled:!ok}"), "the sheet row must carry the hint and the disabled flag");
+  assert.ok(bundle.includes('const ok=h3ImageSubAvailable("sheet",_imgEngine());'), "the row is enabled only on the H3-Image engine");
+  assert.ok(bundle.includes("if(dis){ r.style.opacity=\".45\"; r.style.cursor=\"not-allowed\";"), "a disabled row must look disabled");
+  assert.ok(bundle.includes("r.onclick=()=>{if(dis)return;"), "a disabled row must not be clickable");
+  assert.ok(bundle.includes("const _imgRefList=()=>S.imgSub===\"sheet\"?S.sheetRefs:S.imgRefs;"), "the sheet owns its own pictures");
+  assert.ok(bundle.includes("(_imgRefList()||[]).slice(0,9)"), "the build must read the active list");
+  assert.ok(!/S\.sheetRefs\s*=\s*S\.imgRefs|S\.imgRefs\s*=\s*S\.sheetRefs/.test(bundle), "the two lists must never alias each other");
+  assert.ok(bundle.includes("sheetRefs:S.sheetRefs,sheetStyle:S.sheetStyle,"), "the sheet pictures are saved apart from the Reference Mix ones");
+});
+
+test("character sheet: a blocked sheet shows a hint and the dropdown closing hides the tooltip", () => {
+  const bundle = readFileSync(bundlePath, "utf8").replace(/\r\n/g, "\n");
+  assert.ok(bundle.includes('const subNote=(S.imgSub==="sheet"&&!h3ImageSubAvailable("sheet",eng))?(avail.available?h3ImageSheetNote(avail,S.imgEngine):_SHEET_TIP):"";'), "a saved sheet on a Studio only stack must still explain itself");
+  assert.ok(bundle.includes("function hideInfoTip(){ if(_infoTipEl) _infoTipEl.style.display=\"none\"; }"), "one helper hides the tooltip");
+  const dd = bundle.indexOf("function DD(items,selected,onChange){");
+  const close = bundle.indexOf("  const close=()=>{\n    hideInfoTip();", dd);
+  assert.ok(dd > 0 && close > dd, "closing the dropdown must hide the tooltip, the row is gone before mouseleave fires");
 });

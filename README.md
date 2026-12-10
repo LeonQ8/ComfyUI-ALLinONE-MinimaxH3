@@ -10,17 +10,15 @@ No node graph to build, no wires to connect, no hunting through twelve custom no
 
 | Mode | What it does |
 |------|--------------|
-| **Image** | Still images with H3: text to image, image edit, or reference mix (up to 9 references) via H3 Studio |
+| **Image** | Still images: text to image, image edit, reference mix (up to 9 references), and character sheet (front, three-quarter, side and back views plus two face close-ups of one character, from 1 to 9 pictures). Uses H3-Image on ComfyUI 0.45 or newer, or H3 Studio |
 | **T2V** | Text to video with native audio (fl2va model) |
 | **I2V** | Animate a start frame, optionally morph to an end frame |
-| **R2V** | Reference images / videos / audio drive the clip (ref2va model) |
-| **Character Sheet** | Turn up to 9 reference images of one character into a stitched turnaround sheet (6-panel full orbit or a faster 4-panel version) |
+| **R2V** | Reference images / videos / audio drive the clip (ref2va model). Discover has a 360 turnaround preset for a spinning character clip. |
 | **Audio Drive** | Your audio track is the soundtrack, and it drives mouth movement (lip sync) |
-| **Keyframes** | Pin still images at arbitrary frame positions |
-| **Extend** | Continue an existing video seamlessly |
-| **Chain** | Multi-clip continuation with H3 Motion Context (latent path, no re-encode) |
 | **Mask** | Paint or describe a region in a video, track it, and replace only that area |
 | **Upscale** | RTX/Seed2VR Video Super Resolution hook |
+
+Extend, Keyframes, Chain and the old video Character Sheet were removed in 0.24.0. The [legacy branch](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3/tree/legacy) still has them, and registry version 0.23.0 does too.
 
 In Mask mode, painting a region and describing it with text are two separate paths. In my testing, mixing manual inpainting with a text prompt does not work well, so pick one approach per mask.
 
@@ -30,9 +28,13 @@ Pick 2-4 outputs from the Library or the outputs strip and open **Compare & Stit
 
 ## Screenshots
 
-**Modes** - switch between modes, R2V, T2V, T2I, I2V, Audio Drive, Keyframes, Extend, Chain.
+**Modes** - switch between modes, T2V, I2V, R2V, Audio Drive, Mask and Image.
 
 ![ALL in ONE MiniMaxH3 main view](assets/main.png)
+
+**Character sheet** - turn 1 to 9 pictures of your character into one sheet: front, side and back views plus face close-ups.
+
+![Character sheet: four full-body views and two face close-ups](assets/charsheet.png)
 
 **Live Preview** - live preview of your video while sampling.
 
@@ -57,6 +59,10 @@ Pick 2-4 outputs from the Library or the outputs strip and open **Compare & Stit
 ## Requirements
 
 T2V, I2V and R2V run on ComfyUI core alone. Everything else you might need, every model and every optional custom node pack, is listed in **[requirements/REQUIREMENTS.md](requirements/REQUIREMENTS.md)**.
+
+Image mode has two engines. H3-Image is the default when ComfyUI is 0.45 or newer and its two model files are installed, and it needs no custom node pack. H3 Studio is the fallback for older ComfyUI.
+
+MiniMax H3 and H3-Image come with a MiniMax community licence that does not cover the EU, the UK, South Korea and the US. Please read it before you use them. H3-Image has extra terms: you need written permission from MiniMax if your annual revenue is over 1 million USD or if you offer it as a hosted service.
 
 The optional **SLA Draft** quality preset is a fast prompt-tweak mode that needs the [ComfyUI-PlagueKind-Nodes](https://github.com/PlagueKind/ComfyUI-PlagueKind-Nodes) pack. It is off by default.
 
@@ -103,12 +109,11 @@ Before opening a pull request, please read [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Credits
 
 - The "one node" idea and UI approach: Ján, [one-node-flux-2-klein](https://github.com/yanokusnir-ai/one-node-flux-2-klein) and [one-node-gemma-4](https://github.com/yanokusnir-ai/one-node-gemma-4)
-- Chain / Keyframes / Extend wiring: [ComfyUI-H3-Motion-Context-MultiRef](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef) by seitanism
 - Base graphs: the official MiniMax H3 native workflows from Comfy-Org
 - Turbo preset: ComfyUI-MiniMax-H3-Turbo pack
-- Image mode: [ComfyUI-MiniMax-H3-Studio](https://github.com/thaakeno/ComfyUI-MiniMax-H3-Studio) by thaakeno
+- Image mode: [MiniMax-H3-Image](https://huggingface.co/Comfy-Org/MiniMax-H3-Image) through the native ComfyUI node, and [ComfyUI-MiniMax-H3-Studio](https://github.com/thaakeno/ComfyUI-MiniMax-H3-Studio) by thaakeno for the H3 Studio engine
 - Mask mode crop and latent-mask nodes: [MaskVidExperiments](https://github.com/drozbay/MaskVidExperiments) by drozbay
-- Character Sheet mode: [H3 Character Sheet Generator](https://huggingface.co/PoopMan333/H3_Character_Sheet_Generator) by PoopMan333
+- R2V 360 turnaround preset: orbit prompt from [H3 Character Sheet Generator](https://huggingface.co/PoopMan333/H3_Character_Sheet_Generator) by PoopMan333
 - H3 Memory Opt chip: [@Olrik-WP](https://github.com/Olrik-WP)
 
 ## Support

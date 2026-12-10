@@ -32,26 +32,9 @@ def _ensure_h3_keyframe_ref_merge():
     """ComfyUI 0.32/0.33 core bug: a conditioning carrying BOTH minimax_keyframes
     and minimax_refs crashes the sampler - model_base.extra_conds lets the refs
     branch overwrite cond_video_latents, so the fixed-row count no longer
-    matches the packed layout (RuntimeError: shape mismatch). Preferred repair:
-    the H3 Motion Context MultiRef pack's standalone patch_payload. Fallback:
-    a built-in merge wrapper so the identity anchor works even without that
-    pack. Both are idempotent and dormant once ComfyUI fixes it natively."""
-    repaired = False
-    try:
-        import importlib.util as _ilu
-        pack_name = "ComfyUI-H3-Motion-Context-MultiRef"
-        root = os.path.dirname(NODE_DIR)
-        path = os.path.join(root, pack_name, "patch_payload.py")
-        if os.path.isfile(path):
-            spec = _ilu.spec_from_file_location("_h3one_patch_payload", path)
-            mod = _ilu.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            repaired = bool(mod.apply_patch(require_merge=True, require_av_masks=False))
-    except Exception as e:
-        print("[H3One] H3 keyframe+ref payload repair failed: %s" % e)
-    if repaired:
-        print("[H3One] H3 keyframe+ref payload repair: enabled")
-        return
+    matches the packed layout (RuntimeError: shape mismatch). This wraps
+    extra_conds so the identity anchor works. Idempotent and dormant once
+    ComfyUI fixes it natively."""
     try:
         import comfy.model_base as _cmb
         _orig = _cmb.MiniMaxH3.extra_conds
@@ -101,11 +84,40 @@ _VIDEO_EXTS = (".mp4", ".webm", ".gif", ".mkv", ".mov", ".m4v", ".avi")
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 _ALLOWED_TEMPLATES = (
     "t2v.json", "i2v.json", "r2v.json", "audio_drive.json",
-    "keyframes.json", "video_extend.json", "chain_section.json", "mask.json", "upscale.json",
-    "upscale_rtx.json", "image.json", "charsheet.json", "charsheet4.json",
+    "mask.json", "upscale.json", "upscale_rtx.json", "image.json", "image_h3i.json",
 )
 
-_VALID_MODES = ("t2v", "i2v", "r2v", "audio_drive", "keyframes", "extend", "chain", "mask", "image", "charsheet")
+_VALID_MODES = ("t2v", "i2v", "r2v", "audio_drive", "mask", "image", "charsheet")
+_REMOVED_MODES = ("keyframes", "extend", "chain")
+
+
+def _fallback_mode(mode):
+    return "t2v" if mode in _REMOVED_MODES else mode
+
+
+def _fold_removed_presets(custom):
+    if not isinstance(custom, dict):
+        return {}
+    out = {m: v for m, v in custom.items() if m not in _REMOVED_MODES}
+    lst = list(out.get("t2v", []))
+    seen = {str(p.get("name", "")).strip().lower() for p in lst if isinstance(p, dict)}
+    moved = False
+    for m in _REMOVED_MODES:
+        label = m.capitalize()
+        for p in custom.get(m, []) or []:
+            if not isinstance(p, dict):
+                continue
+            base = str(p.get("name", "")).strip() or label
+            name, n = base, 1
+            while name.lower() in seen:
+                name = f"{base} ({label})" if n == 1 else f"{base} ({label} {n})"
+                n += 1
+            seen.add(name.lower())
+            lst.append(p if name == p.get("name") else {**p, "name": name})
+            moved = True
+    if moved:
+        out["t2v"] = lst
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +146,7 @@ def _load_config():
     merged.update({k: v for k, v in user.items() if k != "prompt_templates"})
     merged["prompt_templates"] = dict(builtin.get("prompt_templates", {}))
     merged["prompt_templates"].update(user.get("prompt_templates", {}))
-    merged["custom_presets"] = user.get("custom_presets", {})
+    merged["custom_presets"] = _fold_removed_presets(user.get("custom_presets", {}))
     return merged
 
 
@@ -940,16 +952,14 @@ async def save_preset(request):
     (survives reinstalls); merged with the built-in presets at read time."""
     try:
         data = await request.json()
-        mode = str(data.get("mode", "")).strip()
+        mode = _fallback_mode(str(data.get("mode", "")).strip())
         name = str(data.get("name", "")).strip()
         prompt = str(data.get("prompt", "")).strip()
         original_name = str(data.get("original_name", "")).strip()
         if mode not in _VALID_MODES or not name or not prompt:
             return web.json_response({"ok": False, "error": "a valid mode, name and prompt are required"}, status=400)
         user = _load_user_config()
-        custom = user.get("custom_presets", {})
-        if not isinstance(custom, dict):
-            custom = {}
+        custom = _fold_removed_presets(user.get("custom_presets", {}))
         lst = list(custom.get(mode, []))
         # Remove the entry being edited: drop the original name when renaming,
         # and drop any same-named entry (upsert).
@@ -969,14 +979,12 @@ async def save_preset(request):
 async def delete_preset(request):
     try:
         data = await request.json()
-        mode = str(data.get("mode", "")).strip()
+        mode = _fallback_mode(str(data.get("mode", "")).strip())
         name = str(data.get("name", "")).strip()
         if mode not in _VALID_MODES or not name:
             return web.json_response({"ok": False, "error": "a valid mode and name are required"}, status=400)
         user = _load_user_config()
-        custom = user.get("custom_presets", {})
-        if not isinstance(custom, dict):
-            custom = {}
+        custom = _fold_removed_presets(user.get("custom_presets", {}))
         lst = list(custom.get(mode, []))
         custom[mode] = [p for p in lst if str(p.get("name", "")).strip().lower() != name.lower()]
         _save_config({"custom_presets": custom})
@@ -1188,7 +1196,7 @@ async def get_gallery(request):
 @PromptServer.instance.routes.post("/h3one/stage_input")
 async def stage_input(request):
     """Copy an existing output or temp video into the input folder so LoadVideo can
-    read it (used by the upscale hook and Send to Extend). Returns the input-folder
+    read it (used by the upscale hook and the Library). Returns the input-folder
     filename."""
     try:
         data = await request.json()
@@ -2402,87 +2410,6 @@ class H3AudioTrim:
         return (audio,)
 
 
-class H3AudioJoinSmooth:
-    """Fades the audio seam at the extend join.
-
-    Extend output is [source audio] + [generated audio], but the generated
-    audio continues the source tail through a lossy VAE round trip, so the two
-    sides rarely meet sample-for-sample and the hard concat clicks. This node
-    overlaps the source tail and the generated head with a short linear
-    crossfade (the two sides are the same audio continuing, so an equal-power
-    blend would boost the middle), then re-pads to the exact frame-derived
-    duration so audio and video stay in sync. The crossfade is deliberately
-    short (0.25s default) so speech and music keep their rhythm."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "audio": ("AUDIO",),
-                "source_frames": ("IMAGE",),
-                "source_fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 240.0, "step": 0.001}),
-                "continuation_frames": ("IMAGE",),
-                "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 240.0, "step": 0.001}),
-                "fade_seconds": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05}),
-            }
-        }
-
-    RETURN_TYPES = ("AUDIO",)
-    RETURN_NAMES = ("audio",)
-    FUNCTION = "smooth"
-    CATEGORY = "One Node"
-
-    def smooth(self, audio, source_frames, source_fps, continuation_frames, fps=24.0, fade_seconds=0.25):
-        if not isinstance(audio, dict) or "waveform" not in audio:
-            return (audio,)
-        try:
-            fps = max(1.0, min(240.0, float(fps)))
-            src_fps = max(1.0, min(240.0, float(source_fps)))
-            fade = max(0.0, min(1.0, float(fade_seconds)))
-        except Exception:
-            return (audio,)
-        waveform = audio["waveform"]
-        if getattr(waveform, "ndim", 0) != 3:
-            return (audio,)
-        sr = int(audio.get("sample_rate", 32000) or 32000)
-        if sr <= 0:
-            return (audio,)
-        src_raw = int(source_frames.shape[0])
-        src_eff = max(1, int(round(src_raw * fps / src_fps)))
-        cont = int(continuation_frames.shape[0])
-        if cont < 1:
-            return (audio,)
-        join = int(round(src_eff / fps * sr))
-        total_want = int(round((src_eff + cont) / fps * sr))
-        n = int(waveform.shape[-1])
-        if n < join:
-            return (audio,)
-        xf = int(round(fade * sr))
-        if xf < 1:
-            return (audio,)
-        xf = min(xf, join, n - join)
-        if xf < 1:
-            return (audio,)
-
-        import torch
-
-        w = waveform[..., join - xf:join]
-        c = waveform[..., join:join + xf]
-        t = torch.arange(1, xf + 1, dtype=torch.float32, device=w.device).div(xf)
-        blended = w * (1 - t) + c * t
-        src_part = waveform[..., :join - xf]
-        cont_part = waveform[..., join + xf:]
-        merged = torch.cat([src_part, blended, cont_part], dim=-1)
-        pad = total_want - int(merged.shape[-1])
-        if pad > 0:
-            merged = torch.nn.functional.pad(merged, (0, pad))
-        elif pad < 0:
-            merged = merged[..., :total_want]
-        out = dict(audio)
-        out["waveform"] = merged
-        return (out,)
-
-
 class H3PaintedRegion:
     """Follows a user-painted whole-head region through the video using the SAM3
     track, so hair and accessories stay attached to the head instead of sitting
@@ -3118,5 +3045,5 @@ async def compare_workflow(request):
     })
 
 
-NODE_CLASS_MAPPINGS = {"H3OneNode": H3OneNode, "H3CacheBust": H3CacheBust, "H3MaskVideoPrepare": H3MaskVideoPrepare, "H3IdentityAnchor": H3IdentityAnchor, "H3AudioTrim": H3AudioTrim, "H3AudioJoinSmooth": H3AudioJoinSmooth, "H3OneSAM3CropCheck": H3OneSAM3CropCheck, "H3PaintedRegion": H3PaintedRegion, "H3StitchFrames": H3StitchFrames, "H3MotionRefScale": H3MotionRefScale}
-NODE_DISPLAY_NAME_MAPPINGS = {"H3OneNode": "ALL in ONE MiniMaxH3", "H3CacheBust": "H3 Cache Fingerprint (internal)", "H3MaskVideoPrepare": "H3 Mask Video Prepare (internal)", "H3IdentityAnchor": "H3 Identity Anchor (internal)", "H3AudioTrim": "H3 Audio Trim (internal)", "H3AudioJoinSmooth": "H3 Audio Join Smooth (internal)", "H3OneSAM3CropCheck": "H3 Crop + Confidence Report (internal)", "H3PaintedRegion": "H3 Painted Region (internal)", "H3StitchFrames": "H3 Stitch Frames (internal)", "H3MotionRefScale": "H3 Motion Ref Scale (internal)"}
+NODE_CLASS_MAPPINGS = {"H3OneNode": H3OneNode, "H3CacheBust": H3CacheBust, "H3MaskVideoPrepare": H3MaskVideoPrepare, "H3IdentityAnchor": H3IdentityAnchor, "H3AudioTrim": H3AudioTrim, "H3OneSAM3CropCheck": H3OneSAM3CropCheck, "H3PaintedRegion": H3PaintedRegion, "H3StitchFrames": H3StitchFrames, "H3MotionRefScale": H3MotionRefScale}
+NODE_DISPLAY_NAME_MAPPINGS = {"H3OneNode": "ALL in ONE MiniMaxH3", "H3CacheBust": "H3 Cache Fingerprint (internal)", "H3MaskVideoPrepare": "H3 Mask Video Prepare (internal)", "H3IdentityAnchor": "H3 Identity Anchor (internal)", "H3AudioTrim": "H3 Audio Trim (internal)", "H3OneSAM3CropCheck": "H3 Crop + Confidence Report (internal)", "H3PaintedRegion": "H3 Painted Region (internal)", "H3StitchFrames": "H3 Stitch Frames (internal)", "H3MotionRefScale": "H3 Motion Ref Scale (internal)"}

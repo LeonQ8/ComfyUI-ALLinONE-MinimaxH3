@@ -88,7 +88,7 @@ class ManifestTests(unittest.TestCase):
         m = manifest.load(INSTALLER / "stack.json")
         folders = {n.folder for n in m.nodes}
         required = {
-            "ComfyUI-ALLinONE-MinimaxH3", "ComfyUI-H3-Motion-Context-MultiRef", "ComfyUI-VideoHelperSuite",
+            "ComfyUI-ALLinONE-MinimaxH3", "ComfyUI-VideoHelperSuite",
             "ComfyUI-SeedVR2_VideoUpscaler", "Nvidia_RTX_Nodes_ComfyUI", "ComfyUI-MiniMax-H3-Turbo",
             "ComfyUI-KJNodes", "ComfyUI-MiniMax-H3-Studio", "MaskVidExperiments", "ComfyUI-PlagueKind-Nodes",
             "H3-Optimizations", "ComfyUI-Spectrum-MiniMax-H3", "comfyui-vrgamedevgirl",

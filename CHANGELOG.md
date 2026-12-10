@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 0.24.0 (unreleased)
+
+ - Image mode now uses the new **MiniMax H3-Image** model: sharper stills up to 16 MP for text to image, image edit and reference mix. Needs ComfyUI 0.45 or newer and the two H3-Image model files listed in the [requirements](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3/blob/main/requirements/REQUIREMENTS.md).
+
+ - Character Sheet is now part of Image mode and uses H3-Image. Extend, Keyframes and Chain are removed. All of them, plus the old video Character Sheet, stay on the [legacy branch](https://github.com/LeonQ8/ComfyUI-ALLinONE-MinimaxH3/tree/legacy).
+
+ - R2V has a new 360 turnaround preset in Discover for a spinning character clip. Set 5 s and a portrait resolution.
+
+ - The installer no longer includes ComfyUI-H3-Motion-Context-MultiRef. update.bat moves it out of existing installs into a backup folder. Run update.bat to get this version.
+
 ## 0.23.0 (2026-11-29)
 
  - After Mask and Extend runs the preview stays on your new video, and History no longer gets an extra entry for the source clip.
