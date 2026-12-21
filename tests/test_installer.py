@@ -95,7 +95,7 @@ class ManifestTests(unittest.TestCase):
         }
         self.assertEqual(folders, required)
         self.assertEqual(m.python_version, "3.12.10")
-        self.assertEqual(m.comfyui.commit, "a277b5bf213e8a44fa34817b7770b54f86ef4cea")
+        self.assertEqual(m.comfyui.commit, "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def")
         self.assertIn("llama-cpp-python", m.skip_requirements)
 
     def test_wheel_stub_installs_before_node_requirements(self):

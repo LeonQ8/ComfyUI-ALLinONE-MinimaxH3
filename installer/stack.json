@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "stack_version": "2026.12.10",
+  "stack_version": "2026.12.21",
   "supported_gpu": "RTX 40",
   "installer_repo": "LeonQ8/ComfyUI-ALLinONE-MinimaxH3",
   "python": {
@@ -16,20 +16,20 @@
     "url": "https://github.com/woct0rdho/triton-windows/releases/download/v3.0.0-windows.post1/python_3.12.7_include_libs.zip",
     "sha256": "145cde69c753dd5a78f4525ef1f5cbe0f2642678fdefd9e79e2bbea1a91d80ea"
   },
-  "comfyui": {"repo": "comfyanonymous/ComfyUI", "commit": "a277b5bf213e8a44fa34817b7770b54f86ef4cea"},
+  "comfyui": {"repo": "comfyanonymous/ComfyUI", "commit": "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def"},
   "nodes": [
     {"folder": "ComfyUI-ALLinONE-MinimaxH3", "repo": "LeonQ8/ComfyUI-ALLinONE-MinimaxH3", "commit": "a50e6f38ea0130db55377589a8d47aa6ff9e4df6"},
-    {"folder": "ComfyUI-VideoHelperSuite", "repo": "Kosinkadink/ComfyUI-VideoHelperSuite", "commit": "775ae691ecbab6a6d09a2c186f95d130cf8a10d3"},
+    {"folder": "ComfyUI-VideoHelperSuite", "repo": "Kosinkadink/ComfyUI-VideoHelperSuite", "commit": "079c7abc852394afeec2f516696b13372e23fb35"},
     {"folder": "ComfyUI-SeedVR2_VideoUpscaler", "repo": "numz/ComfyUI-SeedVR2_VideoUpscaler", "commit": "4490bd1f482e026674543386bb2a4d176da245b9"},
-    {"folder": "Nvidia_RTX_Nodes_ComfyUI", "repo": "Comfy-Org/Nvidia_RTX_Nodes_ComfyUI", "commit": "168d35e0c140d91f6a799debc4588a54e1609124"},
+    {"folder": "Nvidia_RTX_Nodes_ComfyUI", "repo": "Comfy-Org/Nvidia_RTX_Nodes_ComfyUI", "commit": "38d790ded00650681fa3645362efe28c8560cf40"},
     {"folder": "ComfyUI-MiniMax-H3-Turbo", "repo": "Larryvrh/ComfyUI-MiniMax-H3-Turbo", "commit": "4274783a23afcfdbea3b4876cb79effd6c510785"},
-    {"folder": "ComfyUI-KJNodes", "repo": "kijai/ComfyUI-KJNodes", "commit": "1762f9af14bb97e9e6441ac5d030c47553d446d3"},
+    {"folder": "ComfyUI-KJNodes", "repo": "kijai/ComfyUI-KJNodes", "commit": "01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db"},
     {"folder": "ComfyUI-MiniMax-H3-Studio", "repo": "LeonQ8/ComfyUI-MiniMax-H3-Studio", "commit": "29da5a3d7ac17d8e2833bbe5268c606406473f9d"},
     {"folder": "MaskVidExperiments", "repo": "drozbay/MaskVidExperiments", "commit": "c32ed8c17e6fe892a174ebf25fe98b1317de97fb"},
-    {"folder": "ComfyUI-PlagueKind-Nodes", "repo": "PlagueKind/ComfyUI-PlagueKind-Nodes", "commit": "7eed3bbe6398d4e9d21f67729b80dc4c33e16159"},
+    {"folder": "ComfyUI-PlagueKind-Nodes", "repo": "PlagueKind/ComfyUI-PlagueKind-Nodes", "commit": "6f143cb7b87cb3e93f4c6006134272cdbbdd5c4a"},
     {"folder": "H3-Optimizations", "repo": "Zironic/H3-Optimizations", "commit": "c86419305a4563b54aa988722ef7c0dcb465a385"},
     {"folder": "ComfyUI-Spectrum-MiniMax-H3", "repo": "xmarre/ComfyUI-Spectrum-MiniMax-H3", "commit": "7df883bb2361b7884ad789e97effd1dc37c8963a"},
-    {"folder": "comfyui-vrgamedevgirl", "repo": "vrgamegirl19/comfyui-vrgamedevgirl", "commit": "930ec28f1cd0198f90be7bfaffd29c2b5ef525ca"}
+    {"folder": "comfyui-vrgamedevgirl", "repo": "vrgamegirl19/comfyui-vrgamedevgirl", "commit": "d4562980ed9e76f2b8c9ba54440d767de50ae34b"}
   ],
   "skip_requirements": ["llama-cpp-python"],
   "pip": [
